@@ -56,6 +56,12 @@ def init_db():
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS attendance_locations(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL,
+          attendance_date TEXT NOT NULL, check_in_lat REAL, check_in_lon REAL,
+          check_in_accuracy REAL, check_out_lat REAL, check_out_lon REAL,
+          check_out_accuracy REAL, FOREIGN KEY(staff_id) REFERENCES staff(id),
+          UNIQUE(staff_id,attendance_date))""")
 init_db()
 
 def get_setting(key):
@@ -130,11 +136,13 @@ def dashboard():
     with connect() as con:
         staff=con.execute("SELECT * FROM staff WHERE active=1 ORDER BY name").fetchall()
         attendance=con.execute("""SELECT s.id,s.staff_code,s.name,s.department,a.check_in,a.check_out,
+          al.check_in_lat,al.check_in_lon,al.check_in_accuracy,al.check_out_lat,al.check_out_lon,al.check_out_accuracy,
           l.id AS leave_id,l.reason AS leave_reason
           FROM staff s
           LEFT JOIN attendance a ON a.staff_id=s.id AND a.attendance_date=?
+          LEFT JOIN attendance_locations al ON al.staff_id=s.id AND al.attendance_date=?
           LEFT JOIN leaves l ON l.staff_id=s.id AND l.leave_date=?
-          WHERE s.active=1 ORDER BY s.name""",(selected,selected)).fetchall()
+          WHERE s.active=1 ORDER BY s.name""",(selected,selected,selected)).fetchall()
     rows=[]
     for r in attendance:
         item=dict(r)
@@ -177,10 +185,13 @@ def dashboard():
     <div class="card"><h3>Daily Attendance</h3>
       <form method="get" class="inline"><label for="date">Select date:</label><input id="date" type="date" name="date" value="{{selected}}" required><button>Show Attendance</button></form>
       <p class="muted">A staff member is Present after check-in, Absent if no check-in is recorded, and On Leave if admin marks leave for that date.</p>
-      <div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Department</th><th>Check-in</th><th>Check-out</th><th>Status</th><th>Leave action</th></tr>
+      <div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Department</th><th>Check-in</th><th>Check-in Location</th><th>Check-out</th><th>Check-out Location</th><th>Status</th><th>Leave action</th></tr>
       {% for r in rows %}<tr>
         <td>{{r.staff_code}}</td><td>{{r.name}}</td><td>{{r.department}}</td>
-        <td>{{r.check_in or '—'}}</td><td>{{r.check_out or '—'}}</td>
+        <td>{{r.check_in or '—'}}</td>
+        <td>{% if r.check_in_lat is not none and r.check_in_lon is not none %}<a target="_blank" rel="noopener" href="https://www.google.com/maps?q={{r.check_in_lat}},{{r.check_in_lon}}">View Map</a><small> (±{{r.check_in_accuracy if r.check_in_accuracy is defined else 'GPS'}}m)</small>{% else %}—{% endif %}</td>
+        <td>{{r.check_out or '—'}}</td>
+        <td>{% if r.check_out_lat is not none and r.check_out_lon is not none %}<a target="_blank" rel="noopener" href="https://www.google.com/maps?q={{r.check_out_lat}},{{r.check_out_lon}}">View Map</a>{% else %}—{% endif %}</td>
         <td class="status {{'present' if r.status=='Present' else ('leave' if r.status=='Leave' else 'absent')}}">{{r.status}}</td>
         <td>{% if r.leave_id %}
           <form method="post" action="{{url_for('remove_leave')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="leave_date" value="{{selected}}"><button class="btn-danger">Remove Leave</button></form>
@@ -332,9 +343,17 @@ def scan(token):
             record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff["id"],day)).fetchone()
             if record is None:
                 con.execute("INSERT INTO attendance(staff_id,attendance_date,check_in) VALUES(?,?,?)",(staff["id"],day,stamp))
+                con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_in_lat,check_in_lon,check_in_accuracy)
+                  VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
+                  check_in_lat=excluded.check_in_lat,check_in_lon=excluded.check_in_lon,check_in_accuracy=excluded.check_in_accuracy""",
+                  (staff["id"],day,lat,lon,accuracy))
                 status="Check-in recorded"; detail="Your attendance entry has been saved. Office location verified."
             elif record["check_out"] is None:
                 con.execute("UPDATE attendance SET check_out=? WHERE id=?",(stamp,record["id"]))
+                con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_out_lat,check_out_lon,check_out_accuracy)
+                  VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
+                  check_out_lat=excluded.check_out_lat,check_out_lon=excluded.check_out_lon,check_out_accuracy=excluded.check_out_accuracy""",
+                  (staff["id"],day,lat,lon,accuracy))
                 status="Check-out recorded"; detail="Your attendance exit has been saved. Office location verified."
             else:
                 status="Attendance already completed"; detail="Both check-in and check-out are already recorded for today."
