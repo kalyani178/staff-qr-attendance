@@ -445,76 +445,8 @@ def staff_qr(staff_id):
 
 @app.route("/scan/<token>",methods=["GET","POST"])
 def scan(token):
-    with connect() as con:
-        staff=con.execute("SELECT * FROM staff WHERE qr_token=? AND active=1",(token,)).fetchone()
-    if not staff: abort(404)
-    if request.method=="GET":
-        return page("Verify Office Location","""
-        <div class="card" style="max-width:520px;text-align:center">
-          <h3>{{staff.name}} — {{staff.staff_code}}</h3>
-          <p>Allow location access to verify that you are within 100 metres of the office.</p>
-          <p id="location-status" class="muted">Requesting your current location...</p>
-          <form id="location-form" method="post">
-            <input type="hidden" name="latitude" id="latitude">
-            <input type="hidden" name="longitude" id="longitude">
-            <input type="hidden" name="accuracy" id="accuracy">
-          </form>
-        </div>
-        <script>
-        const statusBox=document.getElementById('location-status');
-        if(!window.isSecureContext){statusBox.textContent='Secure connection required for GPS. Open this app using its HTTPS address (or localhost for testing), not a plain HTTP LAN address.';}
-        else if(!navigator.geolocation){statusBox.textContent='This browser does not support GPS location.';}
-        else{
-          statusBox.textContent='Please allow location permission. Checking your distance from office...';
-          navigator.geolocation.getCurrentPosition(p=>{
-            document.getElementById('latitude').value=p.coords.latitude;
-            document.getElementById('longitude').value=p.coords.longitude;
-            document.getElementById('accuracy').value=p.coords.accuracy;
-            document.getElementById('location-form').submit();
-          },e=>{statusBox.textContent='Location permission or GPS failed: '+e.message+'. Enable location and scan again.';},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
-        }
-        </script>
-        """,staff=staff)
-    try:
-        lat=float(request.form.get("latitude")); lon=float(request.form.get("longitude")); accuracy=float(request.form.get("accuracy"))
-        if not (-90<=lat<=90 and -180<=lon<=180): raise ValueError()
-        if not math.isfinite(accuracy) or accuracy<0 or accuracy>50: raise ValueError()
-    except (TypeError,ValueError):
-        return page("Location Verification Failed","<div class='card'>GPS accuracy must be 50 metres or better. Enable precise location and scan again.</div>",staff=staff)
-    office_lat=get_setting("office_lat"); office_lon=get_setting("office_lon")
-    if not office_lat or not office_lon:
-        return page("Office Location Not Set","<div class='card'>Admin must first set the office location from the dashboard.</div>",staff=staff)
-    distance=distance_metres(lat,lon,float(office_lat),float(office_lon))
-    if distance>100:
-        return page("Attendance Not Allowed","<div class='card'><h3>{{staff.name}}</h3><p>You are approximately {{distance|round|int}} metres from the registered office.</p><p>Attendance is allowed only within 100 metres of the office.</p></div>",staff=staff,distance=distance)
-    with connect() as con:
-        t=now(); day=t.date().isoformat(); stamp=t.strftime("%I:%M:%S %p")
-        leave=con.execute("SELECT id FROM leaves WHERE staff_id=? AND leave_date=?",(staff["id"],day)).fetchone()
-        if leave:
-            status="Leave recorded"; detail="Your attendance is marked as leave today."
-        else:
-            record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff["id"],day)).fetchone()
-            if record is None:
-                con.execute("INSERT INTO attendance(staff_id,attendance_date,check_in) VALUES(?,?,?)",(staff["id"],day,stamp))
-                con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_in_lat,check_in_lon,check_in_accuracy)
-                  VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
-                  check_in_lat=excluded.check_in_lat,check_in_lon=excluded.check_in_lon,check_in_accuracy=excluded.check_in_accuracy""",
-                  (staff["id"],day,lat,lon,accuracy))
-                status="Check-in recorded"; detail="Your attendance entry has been saved. Office location verified."
-            elif record["check_out"] is None:
-                con.execute("UPDATE attendance SET check_out=? WHERE id=?",(stamp,record["id"]))
-                con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_out_lat,check_out_lon,check_out_accuracy)
-                  VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
-                  check_out_lat=excluded.check_out_lat,check_out_lon=excluded.check_out_lon,check_out_accuracy=excluded.check_out_accuracy""",
-                  (staff["id"],day,lat,lon,accuracy))
-                status="Check-out recorded"; detail="Your attendance exit has been saved. Office location verified."
-            else:
-                status="Attendance already completed"; detail="Both check-in and check-out are already recorded for today."
-    return page(status,"""
-    <div class="card" style="max-width:520px;text-align:center"><h2>{{status}}</h2>
-    <h3>{{staff.name}}</h3><p>{{staff.staff_code}} · {{staff.department}}</p>
-    <p>{{detail}}</p><div class="stat">{{stamp}}</div><p class="muted">{{day}} · India time · Distance from office: {{distance|round|int}} metres</p></div>
-    """,staff=staff,status=status,detail=detail,stamp=stamp,day=day,distance=distance)
+    # Legacy individual QR codes must not bypass the new employee login.
+    return redirect(url_for("employee_attendance"))
 
 @app.route("/reports/today.csv")
 @admin_required
