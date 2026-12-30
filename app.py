@@ -353,6 +353,7 @@ def employee_attendance():
         <label>Password</label><div class="inline"><input id="staff-login-password" type="password" name="password" required autocomplete="current-password" style="flex:1"><button type="button" class="btn-muted" onclick="var f=document.getElementById('staff-login-password');var v=f.type==='password';f.type=v?'text':'password';this.textContent=v?'🙈':'👁';">👁</button></div>
         <button>Login & Continue</button>
       </form><p><a href="{{url_for('staff_forgot_password')}}">Forgot Password?</a></p>
+       <p style="margin-top:14px"><a class="btn-muted" href="{{url_for('login')}}">Go to Admin Dashboard</a></p>
     </div>
     """)
 
@@ -379,6 +380,7 @@ def employee_location():
             <input type="hidden" name="accuracy" id="accuracy">
           </form>
           <button type="button" id="retry-location" onclick="startLocation()" style="display:none">Try GPS Again</button>
+          <p><a class="btn-muted" href="{{url_for('login')}}">Go to Admin Dashboard</a></p>
           <p><a href="{{url_for('employee_logout')}}">Not you? Logout</a></p>
         </div>
         <script>
