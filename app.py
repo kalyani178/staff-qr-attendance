@@ -57,6 +57,10 @@ def init_db():
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS password_reset_requests(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL,
+          requested_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
+          FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS attendance_locations(
           id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL,
           attendance_date TEXT NOT NULL, check_in_lat REAL, check_in_lon REAL,
@@ -130,9 +134,16 @@ def login():
     return page("Admin Login","""
     <div class="card" style="max-width:430px"><form method="post">
     <label>Username</label><input name="username" required autocomplete="username">
-    <label>Password</label><input type="password" name="password" required autocomplete="current-password">
-    <button>Login</button></form><p class="muted">Before deployment, set strong ADMIN_USERNAME, ADMIN_PASSWORD and SECRET_KEY environment variables.</p></div>
+    <label>Password</label><div class="inline"><input id="admin-login-password" type="password" name="password" required autocomplete="current-password" style="flex:1"><button type="button" class="btn-muted" onclick="var f=document.getElementById('admin-login-password');var v=f.type==='password';f.type=v?'text':'password';this.textContent=v?'🙈':'👁';">👁</button></div>
+    <button>Login</button></form><p><a href="{{url_for('admin_forgot_password')}}">Forgot Password?</a></p><p class="muted">Before deployment, set strong ADMIN_USERNAME, ADMIN_PASSWORD and SECRET_KEY environment variables.</p></div>
     """)
+
+@app.route("/admin/forgot-password",methods=["GET","POST"])
+def admin_forgot_password():
+    if request.method=="POST":
+        flash("For admin password recovery, update ADMIN_PASSWORD in Render → staff-qr-attendance → Environment, then save and redeploy.")
+        return redirect(url_for("admin_forgot_password"))
+    return page("Admin Password Recovery", """<div class="card" style="max-width:520px"><p>Admin password is managed securely in Render Environment Variables.</p><ol><li>Open Render Dashboard → staff-qr-attendance.</li><li>Open Environment.</li><li>Update ADMIN_PASSWORD with a new strong password.</li><li>Save changes and redeploy.</li></ol><a href="{{url_for('login')}}">Back to Admin Login</a></div>""")
 
 @app.route("/logout")
 def logout():
@@ -211,6 +222,11 @@ def dashboard():
       <p><a class="btn" href="{{url_for('export_csv',date=selected)}}">Download this day's CSV</a></p>
     </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
+    <div class="card"><h3>Staff password reset requests</h3>
+      {% if reset_requests %}<div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Requested</th><th>Set New Password</th></tr>
+      {% for rr in reset_requests %}<tr><td>{{rr.staff_code}}</td><td>{{rr.name}}</td><td>{{rr.requested_at}}</td><td><form method="post" action="{{url_for('approve_staff_reset',request_id=rr.id)}}" class="inline"><input type="password" name="new_password" minlength="8" placeholder="New password" required><button>Approve & Reset</button></form></td></tr>{% endfor %}
+      </table></div>{% else %}<p class="muted">No pending requests.</p>{% endif %}
+    </div>
     <div class="card"><h3>Register staff</h3><form method="post" action="{{url_for('add_staff')}}" class="grid">
       <div><label>Staff ID</label><input name="staff_code" required placeholder="EMP001"></div>
       <div><label>Full name</label><input name="name" required></div>
@@ -223,7 +239,9 @@ def dashboard():
       {% for s in staff %}<tr><td>{{s.staff_code}}</td><td>{{s.name}}</td><td><form method="post" action="{{url_for('set_staff_password',staff_id=s.id)}}" class="inline"><input type="password" name="staff_password" minlength="8" placeholder="New password" required autocomplete="new-password"><button>Save Password</button></form></td></tr>{% endfor %}
     </table></div></div>
     """
-    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,office_set=office_set,office_lat=office_lat,office_lon=office_lon)
+    with connect() as con:
+        reset_requests=con.execute("SELECT r.id,r.requested_at,s.staff_code,s.name FROM password_reset_requests r JOIN staff s ON s.id=r.staff_id WHERE r.status='Pending' ORDER BY r.requested_at").fetchall()
+    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests)
 
 @app.route("/office-location",methods=["POST"])
 @admin_required
@@ -286,6 +304,33 @@ def common_qr_png():
     return send_file(out,mimetype="image/png",as_attachment=request.args.get("download")=="1",
                      download_name="staff-common-attendance-qr.png")
 
+@app.route("/staff/forgot-password",methods=["GET","POST"])
+def staff_forgot_password():
+    if request.method=="POST":
+        code=request.form.get("staff_code","").strip()
+        with connect() as con:
+            staff=con.execute("SELECT id FROM staff WHERE staff_code=? AND active=1",(code,)).fetchone()
+            if staff:
+                con.execute("INSERT INTO password_reset_requests(staff_id,requested_at,status) VALUES(?,?, 'Pending')",(staff["id"],now().isoformat()))
+        flash("If the Staff ID exists, a reset request has been sent to admin. Please contact your admin for approval.")
+        return redirect(url_for("staff_forgot_password"))
+    return page("Staff Forgot Password", """<div class="card" style="max-width:430px"><form method="post"><label>Staff ID</label><input name="staff_code" required><button>Send Reset Request</button></form><p><a href="{{url_for('employee_attendance')}}">Back to Staff Login</a></p></div>""")
+
+@app.route("/admin/staff-reset/<int:request_id>",methods=["POST"])
+@admin_required
+def approve_staff_reset(request_id):
+    password=request.form.get("new_password","")
+    if len(password)<8:
+        flash("New password must contain at least 8 characters.")
+        return redirect(url_for("dashboard"))
+    with connect() as con:
+        row=con.execute("SELECT staff_id FROM password_reset_requests WHERE id=? AND status='Pending'",(request_id,)).fetchone()
+        if not row: abort(404)
+        con.execute("UPDATE staff SET password_hash=? WHERE id=?",(generate_password_hash(password),row["staff_id"]))
+        con.execute("UPDATE password_reset_requests SET status='Approved' WHERE id=?",(request_id,))
+    flash("Staff password reset successfully.")
+    return redirect(url_for("dashboard"))
+
 @app.route("/attendance",methods=["GET","POST"])
 def employee_attendance():
     if session.get("staff_id"):
@@ -305,9 +350,9 @@ def employee_attendance():
       <p>Enter your own Staff ID and password. Do not use another employee's account.</p>
       <form method="post">
         <label>Employee / Staff ID</label><input name="staff_code" required autocomplete="username">
-        <label>Password</label><input type="password" name="password" required autocomplete="current-password">
+        <label>Password</label><div class="inline"><input id="staff-login-password" type="password" name="password" required autocomplete="current-password" style="flex:1"><button type="button" class="btn-muted" onclick="var f=document.getElementById('staff-login-password');var v=f.type==='password';f.type=v?'text':'password';this.textContent=v?'🙈':'👁';">👁</button></div>
         <button>Login & Continue</button>
-      </form>
+      </form><p><a href="{{url_for('staff_forgot_password')}}">Forgot Password?</a></p>
     </div>
     """)
 
