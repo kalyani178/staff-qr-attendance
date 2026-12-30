@@ -114,6 +114,42 @@ def init_db():
         con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('office_lon','73.903665')")
 init_db()
 
+
+def migrate_sqlite_to_postgres_once():
+    # Copy any SQLite data still present on this Render instance before using PostgreSQL.
+    if not DATABASE_URL or not os.path.isfile(DB_PATH):
+        return
+    tables = ("staff", "attendance", "leaves", "app_settings", "password_reset_requests", "attendance_locations")
+    with connect() as pg:
+        existing = sum(pg.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"] for table in tables)
+        if existing:
+            return
+        src = sqlite3.connect(DB_PATH)
+        src.row_factory = sqlite3.Row
+        try:
+            for table in tables:
+                rows = src.execute(f"SELECT * FROM {table}").fetchall()
+                for row in rows:
+                    cols = list(row.keys())
+                    col_sql = ",".join(cols)
+                    marks = ",".join(["%s"] * len(cols))
+                    pg.execute(
+                        f"INSERT INTO {table} ({col_sql}) VALUES ({marks}) ON CONFLICT DO NOTHING",
+                        [row[col] for col in cols]
+                    )
+            for table in ("staff", "attendance", "leaves", "password_reset_requests", "attendance_locations"):
+                pg.execute(
+                    f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                    f"GREATEST(COALESCE((SELECT MAX(id) FROM {table}), 1), 1), "
+                    f"EXISTS(SELECT 1 FROM {table}))"
+                )
+        finally:
+            src.close()
+
+
+migrate_sqlite_to_postgres_once()
+
+
 def get_setting(key):
     with connect() as con:
         row=con.execute("SELECT setting_value FROM app_settings WHERE setting_key=?",(key,)).fetchone()
