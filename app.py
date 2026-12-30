@@ -370,37 +370,85 @@ def employee_location():
         return page("Verify Office Location","""
         <div class="card" style="max-width:520px;text-align:center">
           <h3>{{staff.name}} — {{staff.staff_code}}</h3>
-          <p>Allow GPS access. Attendance is accepted only within 100 metres of the office.</p>
-          <p id="location-status" class="muted">Checking your current location...</p>
+          <p>Attendance is accepted only within 100 metres of the office. Keep location permission enabled.</p>
+          <p id="location-status" class="muted">Getting an accurate GPS reading. Please wait...</p>
+          <p id="location-accuracy" class="muted">GPS accuracy: waiting for signal</p>
           <form id="location-form" method="post">
             <input type="hidden" name="latitude" id="latitude">
             <input type="hidden" name="longitude" id="longitude">
             <input type="hidden" name="accuracy" id="accuracy">
           </form>
+          <button type="button" id="retry-location" onclick="startLocation()" style="display:none">Try GPS Again</button>
           <p><a href="{{url_for('employee_logout')}}">Not you? Logout</a></p>
         </div>
         <script>
         const statusBox=document.getElementById('location-status');
-        if(!window.isSecureContext){statusBox.textContent='Secure HTTPS connection is required for GPS.';}
-        else if(!navigator.geolocation){statusBox.textContent='This browser does not support GPS location.';}
-        else{
-          statusBox.textContent='Allow location permission. Verifying office distance...';
-          navigator.geolocation.getCurrentPosition(p=>{
-            document.getElementById('latitude').value=p.coords.latitude;
-            document.getElementById('longitude').value=p.coords.longitude;
-            document.getElementById('accuracy').value=p.coords.accuracy;
-            document.getElementById('location-form').submit();
-          },e=>{statusBox.textContent='GPS failed: '+e.message+'. Enable precise location and refresh this page.';},
-          {enableHighAccuracy:true,timeout:20000,maximumAge:0});
+        const accuracyBox=document.getElementById('location-accuracy');
+        const retryButton=document.getElementById('retry-location');
+        let watchId=null, bestPosition=null, submitted=false, startedAt=0, timer=null;
+        function stopWatch(){
+          if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null;}
+          if(timer){clearTimeout(timer);timer=null;}
         }
+        function startLocation(){
+          stopWatch(); submitted=false; bestPosition=null; startedAt=Date.now();
+          retryButton.style.display='none';
+          if(!window.isSecureContext){statusBox.textContent='GPS needs a secure HTTPS connection.';retryButton.style.display='inline-block';return;}
+          if(!navigator.geolocation){statusBox.textContent='This browser does not support GPS.';retryButton.style.display='inline-block';return;}
+          statusBox.textContent='Finding GPS signal. Please wait; accuracy improves as the phone gets a fix.';
+          accuracyBox.textContent='GPS accuracy: waiting for signal';
+          watchId=navigator.geolocation.watchPosition(p=>{
+            if(submitted)return;
+            if(!bestPosition || p.coords.accuracy<bestPosition.coords.accuracy)bestPosition=p;
+            accuracyBox.textContent='Current GPS accuracy: '+Math.round(p.coords.accuracy)+' metres'+
+              (bestPosition && bestPosition!==p ? ' · Best: '+Math.round(bestPosition.coords.accuracy)+' metres' : '');
+            if(p.coords.accuracy<=50){
+              submitted=true;stopWatch();
+              statusBox.textContent='Accurate location received. Verifying office distance...';
+              document.getElementById('latitude').value=p.coords.latitude;
+              document.getElementById('longitude').value=p.coords.longitude;
+              document.getElementById('accuracy').value=p.coords.accuracy;
+              document.getElementById('location-form').submit();
+            }else{
+              statusBox.textContent='GPS signal is still improving. Keep this page open and wait.';
+            }
+          },e=>{
+            stopWatch();
+            statusBox.textContent='GPS error: '+e.message+'. Check Location permission and Precise Location, then try again.';
+            retryButton.style.display='inline-block';
+          },{enableHighAccuracy:true,timeout:60000,maximumAge:0});
+          timer=setTimeout(()=>{
+            if(submitted)return;
+            stopWatch();
+            if(bestPosition){
+              accuracyBox.textContent='Best GPS accuracy received: '+Math.round(bestPosition.coords.accuracy)+' metres. Required: 50 metres or better.';
+              statusBox.textContent='GPS is not accurate enough yet. Move to an open area and tap Try GPS Again.';
+            }else{
+              statusBox.textContent='No GPS fix received. Turn on Location and try again outdoors.';
+            }
+            retryButton.style.display='inline-block';
+          },30000);
+        }
+        startLocation();
         </script>
         """,staff=staff)
     try:
         lat=float(request.form.get("latitude")); lon=float(request.form.get("longitude")); accuracy=float(request.form.get("accuracy"))
         if not (-90<=lat<=90 and -180<=lon<=180): raise ValueError()
-        if not math.isfinite(accuracy) or accuracy<0 or accuracy>50: raise ValueError()
+        if not math.isfinite(accuracy) or accuracy<0 or accuracy>50: 
+            return page("GPS Accuracy Too Low","""
+            <div class='card' style='max-width:520px;text-align:center'>
+              <p>Your phone reported GPS accuracy of {{accuracy|round|int}} metres. The required accuracy is 50 metres or better.</p>
+              <p>This can happen temporarily even when you are at the office. Move near an open area and try again.</p>
+              <a class='btn' href='{{url_for("employee_location")}}'>Try GPS Again</a>
+              <p><a href='{{url_for("employee_logout")}}'>Logout</a></p>
+            </div>""",staff=staff,accuracy=accuracy)
     except (TypeError,ValueError):
-        return page("Location Verification Failed","<div class='card'>GPS accuracy must be 50 metres or better. Enable precise location and try again.</div>",staff=staff)
+        return page("Location Verification Failed","""
+        <div class='card' style='max-width:520px;text-align:center'>
+          <p>GPS coordinates could not be read. Please try again.</p>
+          <a class='btn' href='{{url_for("employee_location")}}'>Try GPS Again</a>
+        </div>""",staff=staff)
     office_lat=get_setting("office_lat"); office_lon=get_setting("office_lon")
     if not office_lat or not office_lon:
         return page("Office Location Not Set","<div class='card'>Admin must first set the office location from the dashboard.</div>",staff=staff)
