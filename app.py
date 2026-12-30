@@ -216,7 +216,7 @@ def dashboard():
       <div><label>Full name</label><input name="name" required></div>
       <div><label>Department</label><input name="department" required></div>
       <div><label>Mobile (optional)</label><input name="phone"></div>
-      <div><label>Initial password</label><input type="password" name="staff_password" minlength="8" required autocomplete="new-password"></div>
+      <div><label>Initial password</label><div style="display:flex;gap:6px;align-items:center"><input id="initial-staff-password" type="password" name="staff_password" minlength="8" required autocomplete="new-password" style="flex:1;min-width:0"><button type="button" class="btn-muted" title="Show or hide password" aria-label="Show or hide initial password" onclick="var f=document.getElementById('initial-staff-password');var show=f.type==='password';f.type=show?'text':'password';this.textContent=show?'🙈':'👁';">👁</button></div></div>
       <div style="align-self:end"><button>Register Staff</button></div>
     </form><p class="muted">Give each employee their own password privately. Do not use a shared password.</p></div>
     <div class="card"><h3>Staff login setup</h3><p class="muted">Set or reset a password for existing employees. Passwords are stored as secure hashes, not readable text.</p><div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Set / Reset Password</th></tr>
