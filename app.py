@@ -62,6 +62,10 @@ def init_db():
           check_in_accuracy REAL, check_out_lat REAL, check_out_lon REAL,
           check_out_accuracy REAL, FOREIGN KEY(staff_id) REFERENCES staff(id),
           UNIQUE(staff_id,attendance_date))""")
+        # Initialize the office location from the coordinates provided by the admin.
+        # INSERT OR IGNORE preserves any office location already configured in this database.
+        con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('office_lat','18.423698')")
+        con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('office_lon','73.903665')")
 init_db()
 
 def get_setting(key):
