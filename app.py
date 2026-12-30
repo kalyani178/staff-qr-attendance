@@ -1,9 +1,11 @@
-import os, io, csv, sqlite3, secrets, math
+import os, io, csv, sqlite3, secrets, math, re
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
 
+import psycopg
+from psycopg.rows import dict_row
 import qrcode
 from flask import Flask, request, redirect, url_for, session, flash, send_file, make_response, abort, render_template_string
 
@@ -18,6 +20,9 @@ app.config.update(
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "ChangeMe123!")
 DB_PATH = os.environ.get("DB_PATH", "instance/attendance.db")
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"): ]
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 TZ = ZoneInfo("Asia/Kolkata")
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
@@ -39,7 +44,27 @@ small,.muted{color:#64748b}.msg{padding:12px;background:#e0f2fe;border-radius:8p
 @media(max-width:700px){.table-wrap{overflow-x:auto}table{min-width:760px}th,td{padding:7px;font-size:13px}}
 </style>
 """
+class DatabaseConnection:
+    def __init__(self, connection):
+        self.connection = connection
+    def __enter__(self):
+        self.connection.__enter__()
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        return self.connection.__exit__(exc_type, exc, tb)
+    def execute(self, sql, params=()):
+        query = sql.strip()
+        if query.upper().startswith("INSERT OR IGNORE INTO"):
+            query = re.sub(r"^INSERT OR IGNORE INTO", "INSERT INTO", query, flags=re.I)
+            query += " ON CONFLICT DO NOTHING"
+        elif query.upper().startswith("INSERT OR REPLACE INTO LEAVES"):
+            query = re.sub(r"^INSERT OR REPLACE INTO", "INSERT INTO", query, flags=re.I)
+            query += " ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=EXCLUDED.reason"
+        return self.connection.execute(query.replace("?", "%s"), params)
+
 def connect():
+    if DATABASE_URL:
+        return DatabaseConnection(psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=15))
     con=sqlite3.connect(DB_PATH)
     con.row_factory=sqlite3.Row
     return con
@@ -47,7 +72,7 @@ def connect():
 def init_db():
     with connect() as con:
         con.execute("""CREATE TABLE IF NOT EXISTS staff(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, staff_code TEXT UNIQUE NOT NULL,
+          id BIGSERIAL PRIMARY KEY, staff_code TEXT UNIQUE NOT NULL,
           name TEXT NOT NULL, department TEXT NOT NULL, phone TEXT,
           qr_token TEXT UNIQUE NOT NULL, password_hash TEXT, active INTEGER NOT NULL DEFAULT 1,
           created_at TEXT NOT NULL)""")
@@ -74,9 +99,14 @@ def init_db():
           check_out_accuracy REAL, FOREIGN KEY(staff_id) REFERENCES staff(id),
           UNIQUE(staff_id,attendance_date))""")
         # Add login credentials to existing databases without changing attendance records.
-        columns={row["name"] for row in con.execute("PRAGMA table_info(staff)").fetchall()}
-        if "password_hash" not in columns:
-            con.execute("ALTER TABLE staff ADD COLUMN password_hash TEXT")
+        if DATABASE_URL:
+            columns={row["column_name"] for row in con.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='staff'").fetchall()}
+            if "password_hash" not in columns:
+                con.execute("ALTER TABLE staff ADD COLUMN IF NOT EXISTS password_hash TEXT")
+        else:
+            columns={row["name"] for row in con.execute("PRAGMA table_info(staff)").fetchall()}
+            if "password_hash" not in columns:
+                con.execute("ALTER TABLE staff ADD COLUMN password_hash TEXT")
         # Initialize the office location from the coordinates provided by the admin.
         # INSERT OR IGNORE preserves any office location already configured in this database.
         con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('office_lat','18.423698')")
@@ -278,7 +308,7 @@ def add_staff():
             con.execute("INSERT INTO staff(staff_code,name,department,phone,qr_token,password_hash,created_at) VALUES(?,?,?,?,?,?,?)",
               (code,name,dept,phone,secrets.token_urlsafe(32),generate_password_hash(staff_password),now().isoformat()))
         flash("Staff registered with individual login credentials. All staff use the Common QR.")
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
         flash("That Staff ID already exists. Please use a unique ID.")
     return redirect(url_for("dashboard"))
 
