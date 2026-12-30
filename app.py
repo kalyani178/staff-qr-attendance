@@ -317,10 +317,20 @@ def staff_forgot_password():
         with connect() as con:
             staff=con.execute("SELECT id FROM staff WHERE staff_code=? AND active=1",(code,)).fetchone()
             if staff:
-                con.execute("INSERT INTO password_reset_requests(staff_id,requested_at,status) VALUES(?,?, 'Pending')",(staff["id"],now().isoformat()))
-        flash("If the Staff ID exists, a reset request has been sent to admin. Please contact your admin for approval.")
-        return redirect(url_for("staff_forgot_password"))
-    return page("Staff Forgot Password", """<div class="card" style="max-width:430px"><form method="post"><label>Staff ID</label><input name="staff_code" required><button>Send Reset Request</button></form><p><a href="{{url_for('employee_attendance')}}">Back to Staff Login</a></p></div>""")
+                pending=con.execute("SELECT id FROM password_reset_requests WHERE staff_id=? AND status='Pending'",(staff["id"],)).fetchone()
+                if not pending:
+                    con.execute("INSERT INTO password_reset_requests(staff_id,requested_at,status) VALUES(?,?, 'Pending')",(staff["id"],now().isoformat()))
+        return page("Reset Request Submitted", """<div class="card" style="max-width:500px;text-align:center">
+          <h3>Request submitted</h3>
+          <p>If the Staff ID is registered, your password reset request is now with the admin.</p>
+          <p>Please contact the admin. They must approve the request and set a new password from the Admin Dashboard.</p>
+          <p><a class="btn" href="{{url_for('employee_attendance')}}">Back to Staff Login</a></p>
+        </div>""")
+    return page("Staff Forgot Password", """<div class="card" style="max-width:430px">
+      <p>Enter your Staff ID to send a password reset request to the admin.</p>
+      <form method="post"><label>Staff ID</label><input name="staff_code" required autocomplete="username"><button type="submit">Send Reset Request</button></form>
+      <p><a href="{{url_for('employee_attendance')}}">Back to Staff Login</a></p>
+    </div>""")
 
 @app.route("/admin/staff-reset/<int:request_id>",methods=["POST"])
 @admin_required
