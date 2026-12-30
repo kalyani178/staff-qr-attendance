@@ -1,1 +1,3 @@
-Flask\nqrcode[pil]\ngunicorn\n
+Flask
+qrcode[pil]
+gunicorn
