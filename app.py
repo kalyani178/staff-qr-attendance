@@ -1,5 +1,5 @@
 import os, io, csv, sqlite3, secrets, math
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -9,6 +9,12 @@ from flask import Flask, request, redirect, url_for, session, flash, send_file, 
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-only-change-before-deploy")
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=True,
+    PERMANENT_SESSION_LIFETIME=timedelta(days=7),
+)
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "ChangeMe123!")
 DB_PATH = os.environ.get("DB_PATH", "instance/attendance.db")
@@ -342,7 +348,9 @@ def employee_attendance():
             staff=con.execute("SELECT * FROM staff WHERE staff_code=? AND active=1",(code,)).fetchone()
         if staff and staff["password_hash"] and check_password_hash(staff["password_hash"],password):
             session.clear()
+            session.permanent=True
             session["staff_id"]=staff["id"]
+            session.modified=True
             return redirect(url_for("employee_location"))
         flash("Invalid Staff ID or password. Please contact admin if you have not received your login.")
     return page("Staff Attendance Login","""
