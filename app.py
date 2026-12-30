@@ -71,6 +71,7 @@ def connect():
 
 def init_db():
     id_col = "BIGSERIAL PRIMARY KEY" if DATABASE_URL else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    staff_id_col = "BIGINT" if DATABASE_URL else "INTEGER"
     with connect() as con:
         con.execute(f"""CREATE TABLE IF NOT EXISTS staff(
           id {id_col}, staff_code TEXT UNIQUE NOT NULL,
@@ -78,23 +79,23 @@ def init_db():
           qr_token TEXT UNIQUE NOT NULL, password_hash TEXT, active INTEGER NOT NULL DEFAULT 1,
           created_at TEXT NOT NULL)""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS attendance(
-          id {id_col}, staff_id INTEGER NOT NULL,
+          id {id_col}, staff_id {staff_id_col} NOT NULL,
           attendance_date TEXT NOT NULL, check_in TEXT, check_out TEXT,
           UNIQUE(staff_id,attendance_date),
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS leaves(
-          id {id_col}, staff_id INTEGER NOT NULL,
+          id {id_col}, staff_id {staff_id_col} NOT NULL,
           leave_date TEXT NOT NULL, reason TEXT DEFAULT '',
           UNIQUE(staff_id,leave_date),
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS password_reset_requests(
-          id {id_col}, staff_id INTEGER NOT NULL,
+          id {id_col}, staff_id {staff_id_col} NOT NULL,
           requested_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS attendance_locations(
-          id {id_col}, staff_id INTEGER NOT NULL,
+          id {id_col}, staff_id {staff_id_col} NOT NULL,
           attendance_date TEXT NOT NULL, check_in_lat REAL, check_in_lon REAL,
           check_in_accuracy REAL, check_out_lat REAL, check_out_lon REAL,
           check_out_accuracy REAL, FOREIGN KEY(staff_id) REFERENCES staff(id),
@@ -121,7 +122,9 @@ def migrate_sqlite_to_postgres_once():
         return
     tables = ("staff", "attendance", "leaves", "app_settings", "password_reset_requests", "attendance_locations")
     with connect() as pg:
-        existing = sum(pg.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"] for table in tables)
+        # Ignore default app_settings rows when checking whether business data was migrated.
+        business_tables = ("staff", "attendance", "leaves", "password_reset_requests", "attendance_locations")
+        existing = sum(pg.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"] for table in business_tables)
         if existing:
             return
         src = sqlite3.connect(DB_PATH)
@@ -133,10 +136,11 @@ def migrate_sqlite_to_postgres_once():
                     cols = list(row.keys())
                     col_sql = ",".join(cols)
                     marks = ",".join(["%s"] * len(cols))
-                    pg.execute(
-                        f"INSERT INTO {table} ({col_sql}) VALUES ({marks}) ON CONFLICT DO NOTHING",
-                        [row[col] for col in cols]
-                    )
+                    if table == "app_settings":
+                        sql = f"INSERT INTO {table} ({col_sql}) VALUES ({marks}) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value"
+                    else:
+                        sql = f"INSERT INTO {table} ({col_sql}) VALUES ({marks}) ON CONFLICT DO NOTHING"
+                    pg.execute(sql, [row[col] for col in cols])
             for table in ("staff", "attendance", "leaves", "password_reset_requests", "attendance_locations"):
                 pg.execute(
                     f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
