@@ -41,7 +41,8 @@ small,.muted{color:#64748b}.msg{padding:12px;background:#e0f2fe;border-radius:8p
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.stat{font-size:27px;font-weight:bold;color:#1d4ed8}
 .status{font-weight:bold}.present{color:#15803d}.absent{color:#b91c1c}.leave{color:#b45309}
 .inline{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.inline input{width:auto;min-width:120px;margin:0}
-@media(max-width:700px){.table-wrap{overflow-x:auto}table{min-width:760px}th,td{padding:7px;font-size:13px}}
+.staff-login-card{width:100%;max-width:430px;margin:16px auto;padding:24px}
+@media(max-width:700px){.table-wrap{overflow-x:auto}table{min-width:760px}th,td{padding:7px;font-size:13px}.staff-login-card{width:100%;max-width:none;margin:12px 0;padding:20px 16px}.staff-login-card input{font-size:16px;min-width:0}.staff-login-card .inline{width:100%;gap:8px}.staff-login-card .inline input{flex:1;width:1%;min-width:0}.staff-login-card form>button{width:100%;min-height:46px;font-size:16px}.staff-login-card .inline button{min-width:48px;min-height:44px}.staff-login-card p{line-height:1.5}}
 </style>
 """
 class DatabaseConnection:
@@ -189,7 +190,7 @@ def admin_required(fn):
     return wrapped
 
 def page(title,body,**ctx):
-    return render_template_string(STYLE+"""
+    return render_template_string('<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'+STYLE+"""
     <header><strong>Staff QR Attendance</strong><nav>
     {% if session.get('admin') %}<a href="{{url_for('dashboard')}}">Dashboard</a><a href="{{url_for('logout')}}">Logout</a>{% endif %}
     </nav></header><main class="wrap"><h2>{{title}}</h2>
@@ -435,7 +436,7 @@ def employee_attendance():
             return redirect(url_for("employee_location"))
         flash("Invalid Staff ID or password. Please contact admin if you have not received your login.")
     return page("Staff Attendance Login","""
-    <div class="card" style="max-width:430px">
+    <div class="card staff-login-card">
       <p>Enter your own Staff ID and password. Do not use another employee's account.</p>
       <form method="post">
         <label>Employee / Staff ID</label><input name="staff_code" required autocomplete="username">
