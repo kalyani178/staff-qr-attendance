@@ -70,30 +70,31 @@ def connect():
     return con
 
 def init_db():
+    id_col = "BIGSERIAL PRIMARY KEY" if DATABASE_URL else "INTEGER PRIMARY KEY AUTOINCREMENT"
     with connect() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS staff(
-          id BIGSERIAL PRIMARY KEY, staff_code TEXT UNIQUE NOT NULL,
+        con.execute(f"""CREATE TABLE IF NOT EXISTS staff(
+          id {id_col}, staff_code TEXT UNIQUE NOT NULL,
           name TEXT NOT NULL, department TEXT NOT NULL, phone TEXT,
           qr_token TEXT UNIQUE NOT NULL, password_hash TEXT, active INTEGER NOT NULL DEFAULT 1,
           created_at TEXT NOT NULL)""")
-        con.execute("""CREATE TABLE IF NOT EXISTS attendance(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL,
+        con.execute(f"""CREATE TABLE IF NOT EXISTS attendance(
+          id {id_col}, staff_id INTEGER NOT NULL,
           attendance_date TEXT NOT NULL, check_in TEXT, check_out TEXT,
           UNIQUE(staff_id,attendance_date),
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
-        con.execute("""CREATE TABLE IF NOT EXISTS leaves(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL,
+        con.execute(f"""CREATE TABLE IF NOT EXISTS leaves(
+          id {id_col}, staff_id INTEGER NOT NULL,
           leave_date TEXT NOT NULL, reason TEXT DEFAULT '',
           UNIQUE(staff_id,leave_date),
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
-        con.execute("""CREATE TABLE IF NOT EXISTS password_reset_requests(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL,
+        con.execute(f"""CREATE TABLE IF NOT EXISTS password_reset_requests(
+          id {id_col}, staff_id INTEGER NOT NULL,
           requested_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
-        con.execute("""CREATE TABLE IF NOT EXISTS attendance_locations(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL,
+        con.execute(f"""CREATE TABLE IF NOT EXISTS attendance_locations(
+          id {id_col}, staff_id INTEGER NOT NULL,
           attendance_date TEXT NOT NULL, check_in_lat REAL, check_in_lon REAL,
           check_in_accuracy REAL, check_out_lat REAL, check_out_lon REAL,
           check_out_accuracy REAL, FOREIGN KEY(staff_id) REFERENCES staff(id),
