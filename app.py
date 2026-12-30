@@ -1,4 +1,4 @@
-import os, io, csv, sqlite3, secrets, math
+import os, io, csv, sqlite3, secrets, math, hashlib, hmac, base64, urllib.request, urllib.parse, json
 from datetime import datetime, date
 from zoneinfo import ZoneInfo
 from functools import wraps
@@ -63,6 +63,10 @@ def init_db():
           check_in_accuracy REAL, check_out_lat REAL, check_out_lon REAL,
           check_out_accuracy REAL, FOREIGN KEY(staff_id) REFERENCES staff(id),
           UNIQUE(staff_id,attendance_date))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS password_reset_otps(
+          staff_id INTEGER PRIMARY KEY, otp_hash TEXT NOT NULL, expires_at TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0, last_sent_at TEXT NOT NULL,
+          FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         # Add login credentials to existing databases without changing attendance records.
         columns={row["name"] for row in con.execute("PRAGMA table_info(staff)").fetchall()}
         if "password_hash" not in columns:
@@ -307,6 +311,144 @@ def employee_attendance():
         <label>Employee / Staff ID</label><input name="staff_code" required autocomplete="username">
         <label>Password</label><input type="password" name="password" required autocomplete="current-password">
         <button>Login & Continue</button>
+      </form>
+      <p><a href="{{url_for('forgot_password')}}">Forgot Password?</a></p>
+    </div>
+    """)
+
+
+def send_reset_sms(phone, otp):
+    sid=os.environ.get("TWILIO_ACCOUNT_SID","").strip()
+    token=os.environ.get("TWILIO_AUTH_TOKEN","").strip()
+    sender=os.environ.get("TWILIO_FROM_NUMBER","").strip()
+    if not all([sid,token,sender]):
+        raise RuntimeError("SMS service is not configured. Admin must configure Twilio credentials.")
+    url=f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
+    data=urllib.parse.urlencode({"To":phone,"From":sender,
+        "Body":f"Your Staff QR Attendance password reset OTP is {otp}. It expires in 5 minutes. Do not share it."}).encode()
+    req=urllib.request.Request(url,data=data,headers={
+        "Authorization":"Basic "+base64.b64encode(f"{sid}:{token}".encode()).decode(),
+        "Content-Type":"application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req,timeout=15) as response:
+        result=json.loads(response.read().decode())
+        if response.status not in (200,201) or result.get("status") in ("failed","undelivered"):
+            raise RuntimeError("SMS provider did not accept the message.")
+
+@app.route("/attendance/forgot-password",methods=["GET","POST"])
+def forgot_password():
+    if request.method=="POST":
+        code=request.form.get("staff_code","").strip()
+        with connect() as con:
+            staff=con.execute("SELECT id,phone,active FROM staff WHERE staff_code=?",(code,)).fetchone()
+        # Do not reveal whether a Staff ID exists.
+        if not staff or not staff["active"] or not staff["phone"]:
+            flash("If the Staff ID is registered with a mobile number, reset instructions will be sent.")
+            return redirect(url_for("forgot_password"))
+        current=now()
+        with connect() as con:
+            old=con.execute("SELECT last_sent_at FROM password_reset_otps WHERE staff_id=?",(staff["id"],)).fetchone()
+        if old:
+            try:
+                if (current-datetime.fromisoformat(old["last_sent_at"])).total_seconds()<60:
+                    flash("Please wait 60 seconds before requesting another OTP.")
+                    return redirect(url_for("forgot_password"))
+            except ValueError:
+                pass
+        otp=f"{secrets.randbelow(1000000):06d}"
+        otp_hash=hashlib.sha256((otp+app.secret_key).encode()).hexdigest()
+        expires=(current+__import__("datetime").timedelta(minutes=5)).isoformat()
+        with connect() as con:
+            con.execute("""INSERT INTO password_reset_otps(staff_id,otp_hash,expires_at,attempts,last_sent_at)
+              VALUES(?,?,?,0,?) ON CONFLICT(staff_id) DO UPDATE SET otp_hash=excluded.otp_hash,
+              expires_at=excluded.expires_at,attempts=0,last_sent_at=excluded.last_sent_at""",
+              (staff["id"],otp_hash,expires,current.isoformat()))
+        try:
+            send_reset_sms(staff["phone"],otp)
+        except Exception:
+            with connect() as con:
+                con.execute("DELETE FROM password_reset_otps WHERE staff_id=?",(staff["id"],))
+            flash("OTP could not be sent. Please contact the administrator.")
+            return redirect(url_for("forgot_password"))
+        session["reset_staff_id"]=staff["id"]
+        flash("OTP sent to your registered mobile number. It is valid for 5 minutes.")
+        return redirect(url_for("verify_reset_otp"))
+    return page("Forgot Password","""
+    <div class="card" style="max-width:430px">
+      <p>Enter your Staff ID. An OTP will be sent to the mobile number registered by the administrator.</p>
+      <form method="post"><label>Staff ID</label><input name="staff_code" required autocomplete="username"><button>Send OTP</button></form>
+      <p><a href="{{url_for('employee_attendance')}}">Back to Login</a></p>
+    </div>
+    """)
+
+@app.route("/attendance/verify-reset-otp",methods=["GET","POST"])
+def verify_reset_otp():
+    staff_id=session.get("reset_staff_id")
+    if not staff_id:
+        return redirect(url_for("forgot_password"))
+    if request.method=="POST":
+        otp=request.form.get("otp","").strip()
+        with connect() as con:
+            record=con.execute("SELECT * FROM password_reset_otps WHERE staff_id=?",(staff_id,)).fetchone()
+        if not record:
+            flash("OTP expired. Please request a new OTP.")
+            return redirect(url_for("forgot_password"))
+        if datetime.fromisoformat(record["expires_at"])<now():
+            with connect() as con: con.execute("DELETE FROM password_reset_otps WHERE staff_id=?",(staff_id,))
+            session.pop("reset_staff_id",None)
+            flash("OTP expired. Please request a new OTP.")
+            return redirect(url_for("forgot_password"))
+        if record["attempts"]>=5:
+            with connect() as con: con.execute("DELETE FROM password_reset_otps WHERE staff_id=?",(staff_id,))
+            session.pop("reset_staff_id",None)
+            flash("Too many incorrect attempts. Please request a new OTP.")
+            return redirect(url_for("forgot_password"))
+        expected=hashlib.sha256((otp+app.secret_key).encode()).hexdigest()
+        if not hmac.compare_digest(expected,record["otp_hash"]):
+            with connect() as con:
+                con.execute("UPDATE password_reset_otps SET attempts=attempts+1 WHERE staff_id=?",(staff_id,))
+            flash("Incorrect OTP. Please try again.")
+            return redirect(url_for("verify_reset_otp"))
+        session["reset_verified"]=True
+        return redirect(url_for("reset_password"))
+    return page("Verify OTP","""
+    <div class="card" style="max-width:430px">
+      <p>Enter the 6-digit OTP sent to your registered mobile. OTP expires in 5 minutes.</p>
+      <form method="post"><label>OTP</label><input name="otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required><button>Verify OTP</button></form>
+    </div>
+    """)
+
+@app.route("/attendance/reset-password",methods=["GET","POST"])
+def reset_password():
+    staff_id=session.get("reset_staff_id")
+    if not staff_id or not session.get("reset_verified"):
+        return redirect(url_for("forgot_password"))
+    with connect() as con:
+        record=con.execute("SELECT expires_at FROM password_reset_otps WHERE staff_id=?",(staff_id,)).fetchone()
+    if not record or datetime.fromisoformat(record["expires_at"])<now():
+        session.pop("reset_staff_id",None); session.pop("reset_verified",None)
+        flash("Password reset session expired. Please request a new OTP.")
+        return redirect(url_for("forgot_password"))
+    if request.method=="POST":
+        password=request.form.get("new_password","")
+        confirm=request.form.get("confirm_password","")
+        if len(password)<8:
+            flash("Password must contain at least 8 characters.")
+        elif password!=confirm:
+            flash("Passwords do not match.")
+        else:
+            with connect() as con:
+                con.execute("UPDATE staff SET password_hash=? WHERE id=? AND active=1",
+                    (generate_password_hash(password),staff_id))
+                con.execute("DELETE FROM password_reset_otps WHERE staff_id=?",(staff_id,))
+            session.pop("reset_staff_id",None); session.pop("reset_verified",None)
+            flash("Password reset successful. Please login with your new password.")
+            return redirect(url_for("employee_attendance"))
+    return page("Set New Password","""
+    <div class="card" style="max-width:430px">
+      <form method="post">
+        <label>New Password (minimum 8 characters)</label><input type="password" name="new_password" minlength="8" required autocomplete="new-password">
+        <label>Confirm New Password</label><input type="password" name="confirm_password" minlength="8" required autocomplete="new-password">
+        <button>Reset Password</button>
       </form>
     </div>
     """)
