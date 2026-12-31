@@ -319,6 +319,18 @@ def dashboard():
       </tr>{% endfor %}</table></div>
       <p><a class="btn" href="{{url_for('export_csv',date=selected)}}">Download this day's CSV</a></p>
     </div>
+    <div class="card"><h3>Staff-wise Attendance Report</h3>
+      <p class="muted">Select one employee and a date range to download their attendance history. The CSV includes every date in the selected range, in chronological order.</p>
+      <form method="get" action="{{url_for('export_staff_csv')}}" class="grid">
+        <div><label for="report-staff">Select Staff</label><select id="report-staff" name="staff_id" required>
+          <option value="">Choose staff member</option>
+          {% for s in staff %}<option value="{{s.id}}">{{s.staff_code}} — {{s.name}}</option>{% endfor %}
+        </select></div>
+        <div><label for="from-date">From Date</label><input id="from-date" type="date" name="from_date" required></div>
+        <div><label for="to-date">To Date</label><input id="to-date" type="date" name="to_date" required></div>
+        <div style="align-self:end"><button type="submit">Download Staff-wise CSV</button></div>
+      </form>
+    </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
     <div class="card"><h3>Staff password reset requests</h3>
       {% if reset_requests %}<div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Requested</th><th>Set New Password</th></tr>
@@ -680,6 +692,58 @@ def export_csv():
     response=make_response("\ufeff"+out.getvalue())
     response.headers["Content-Type"]="text/csv; charset=utf-8"
     response.headers["Content-Disposition"]=f"attachment; filename=attendance-{day}.csv"
+    return response
+
+
+@app.route("/reports/staff.csv")
+@admin_required
+def export_staff_csv():
+    staff_id=request.args.get("staff_id","").strip()
+    from_raw=request.args.get("from_date","").strip()
+    to_raw=request.args.get("to_date","").strip()
+    try:
+        from_day=date.fromisoformat(from_raw)
+        to_day=date.fromisoformat(to_raw)
+        if from_day.isoformat()!=from_raw or to_day.isoformat()!=to_raw:
+            raise ValueError()
+    except (TypeError,ValueError):
+        flash("Please select valid From Date and To Date.")
+        return redirect(url_for("dashboard"))
+    if from_day>to_day:
+        flash("From Date cannot be later than To Date.")
+        return redirect(url_for("dashboard"))
+    try:
+        staff_id_int=int(staff_id)
+    except (TypeError,ValueError):
+        flash("Please select a staff member.")
+        return redirect(url_for("dashboard"))
+    with connect() as con:
+        staff=con.execute("SELECT id,staff_code,name,department FROM staff WHERE id=? AND active=1",(staff_id_int,)).fetchone()
+        if not staff:
+            abort(404)
+        records=con.execute("""SELECT a.attendance_date,a.check_in,a.check_out
+          FROM attendance a WHERE a.staff_id=? AND a.attendance_date>=? AND a.attendance_date<=?
+          ORDER BY a.attendance_date""",(staff_id_int,from_day.isoformat(),to_day.isoformat())).fetchall()
+        leaves=con.execute("""SELECT leave_date FROM leaves
+          WHERE staff_id=? AND leave_date>=? AND leave_date<=?""",
+          (staff_id_int,from_day.isoformat(),to_day.isoformat())).fetchall()
+    by_date={r["attendance_date"]:r for r in records}
+    leave_dates={r["leave_date"] for r in leaves}
+    out=io.StringIO()
+    writer=csv.writer(out)
+    writer.writerow(["Staff ID","Name","Department","Date","Day","Check-in","Check-out","Status"])
+    current=from_day
+    while current<=to_day:
+        day=current.isoformat()
+        record=by_date.get(day)
+        check_in=record["check_in"] if record else None
+        check_out=record["check_out"] if record else None
+        status="Leave" if day in leave_dates else ("Present" if check_in else "Absent")
+        writer.writerow([staff["staff_code"],staff["name"],staff["department"],day,current.strftime("%A"),check_in or "",check_out or "",status])
+        current+=timedelta(days=1)
+    response=make_response("\\ufeff"+out.getvalue())
+    response.headers["Content-Type"]="text/csv; charset=utf-8"
+    response.headers["Content-Disposition"]=f"attachment; filename=attendance-{staff['staff_code']}-{from_day.isoformat()}-to-{to_day.isoformat()}.csv"
     return response
 
 if __name__=="__main__":
