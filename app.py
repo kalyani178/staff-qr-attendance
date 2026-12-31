@@ -721,9 +721,9 @@ def export_staff_csv():
         staff=con.execute("SELECT id,staff_code,name,department FROM staff WHERE id=? AND active=1",(staff_id_int,)).fetchone()
         if not staff:
             abort(404)
-        records=con.execute("""SELECT a.attendance_date,a.check_in,a.check_out
-          FROM attendance a WHERE a.staff_id=? AND a.attendance_date>=? AND a.attendance_date<=?
-          ORDER BY a.attendance_date""",(staff_id_int,from_day.isoformat(),to_day.isoformat())).fetchall()
+        records=con.execute("""SELECT attendance_date,check_in
+          FROM attendance WHERE staff_id=? AND attendance_date>=? AND attendance_date<=?
+          ORDER BY attendance_date""",(staff_id_int,from_day.isoformat(),to_day.isoformat())).fetchall()
         leaves=con.execute("""SELECT leave_date FROM leaves
           WHERE staff_id=? AND leave_date>=? AND leave_date<=?""",
           (staff_id_int,from_day.isoformat(),to_day.isoformat())).fetchall()
@@ -731,16 +731,19 @@ def export_staff_csv():
     leave_dates={r["leave_date"] for r in leaves}
     out=io.StringIO()
     writer=csv.writer(out)
-    writer.writerow(["Staff ID","Name","Department","Date","Day","Check-in","Check-out","Status"])
+    # One employee per row; each selected date is a separate chronological column.
+    date_columns=[]
     current=from_day
     while current<=to_day:
-        day=current.isoformat()
-        record=by_date.get(day)
-        check_in=record["check_in"] if record else None
-        check_out=record["check_out"] if record else None
-        status="Leave" if day in leave_dates else ("Present" if check_in else "Absent")
-        writer.writerow([staff["staff_code"],staff["name"],staff["department"],day,current.strftime("%A"),check_in or "",check_out or "",status])
+        date_columns.append(current)
         current+=timedelta(days=1)
+    writer.writerow(["Staff Name","MAP ID"]+[d.strftime("%d-%m-%Y") for d in date_columns])
+    attendance_values=[]
+    for day_date in date_columns:
+        day=day_date.isoformat()
+        record=by_date.get(day)
+        attendance_values.append("Leave" if day in leave_dates else ("Present" if record and record["check_in"] else "Absent"))
+    writer.writerow([staff["name"],staff["staff_code"]]+attendance_values)
     response=make_response("\\ufeff"+out.getvalue())
     response.headers["Content-Type"]="text/csv; charset=utf-8"
     response.headers["Content-Disposition"]=f"attachment; filename=attendance-{staff['staff_code']}-{from_day.isoformat()}-to-{to_day.isoformat()}.csv"
