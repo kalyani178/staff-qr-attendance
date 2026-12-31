@@ -253,7 +253,7 @@ def dashboard():
     selected=valid_day(request.args.get("date") or now().date().isoformat())
     with connect() as con:
         staff=con.execute("SELECT * FROM staff WHERE active=1 ORDER BY name").fetchall()
-        attendance=con.execute("""SELECT s.id,s.staff_code,s.name,s.department,a.check_in,a.check_out,
+        attendance=con.execute("""SELECT s.id,s.staff_code,s.name,s.department,s.phone,a.check_in,a.check_out,
           al.check_in_lat,al.check_in_lon,al.check_in_accuracy,al.check_out_lat,al.check_out_lon,al.check_out_accuracy,
           l.id AS leave_id,l.reason AS leave_reason
           FROM staff s
@@ -303,7 +303,7 @@ def dashboard():
     <div class="card"><h3>Daily Attendance</h3>
       <form method="get" class="inline"><label for="date">Select date:</label><input id="date" type="date" name="date" value="{{selected}}" required><button>Show Attendance</button></form>
       <p class="muted">A staff member is Present after check-in, Absent if no check-in is recorded, and On Leave if admin marks leave for that date.</p>
-      <div style="margin:14px 0"><label for="attendance-search">Search by Staff Name, MAP ID or Mobile Number</label><input id="attendance-search" type="search" placeholder="Enter name, MAP ID or mobile number..." oninput="filterDailyAttendance()" autocomplete="off"></div>
+      <div class="card" style="margin:14px 0;padding:16px;background:#f8faff"><label for="attendance-search">Search Staff (Name / MAP ID / Mobile Number)</label><input id="attendance-search" type="search" style="max-width:520px;margin:7px 0 0" placeholder="Type staff name, MAP ID or mobile number..." oninput="filterDailyAttendance()" autocomplete="off"><p id="attendance-search-count" class="muted" style="margin:8px 0 0">Showing all staff</p></div>
       <div class="table-wrap"><table id="daily-attendance-table"><tr><th>Staff ID</th><th>Name</th><th>Mobile</th><th>Department</th><th>Check-in</th><th>Check-in Location</th><th>Check-out</th><th>Check-out Location</th><th>Status</th><th>Leave action</th></tr>
       {% for r in rows %}<tr data-staff-search="{{(r.name ~ ' ' ~ r.staff_code ~ ' ' ~ (r.phone or ''))|lower}}">
         <td>{{r.staff_code}}</td><td>{{r.name}}</td><td>{{r.phone or '—'}}</td><td>{{r.department}}</td>
