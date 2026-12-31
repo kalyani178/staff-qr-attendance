@@ -29,20 +29,27 @@ os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
 STYLE = """
 <style>
-*{box-sizing:border-box}body{font-family:Arial,sans-serif;background:#f4f6fb;margin:0;color:#202638}
-header{background:#172554;color:white;padding:17px 5%;display:flex;justify-content:space-between;align-items:center}
-header a{color:white;margin-left:14px;text-decoration:none}.wrap{max-width:1200px;margin:28px auto;padding:0 16px}
-.card{background:white;border-radius:12px;padding:22px;margin:14px 0;box-shadow:0 3px 14px #17255412}
-input,button{padding:11px;border:1px solid #ccd2df;border-radius:7px;font-size:15px}
-input{width:100%;margin:6px 0 14px}button,.btn{background:#1d4ed8;color:white;border:0;padding:10px 14px;border-radius:7px;cursor:pointer;text-decoration:none;display:inline-block}
-.btn-danger{background:#b91c1c}.btn-muted{background:#475569}
-table{width:100%;border-collapse:collapse;background:white}th,td{text-align:left;padding:11px;border-bottom:1px solid #e7eaf0}
-small,.muted{color:#64748b}.msg{padding:12px;background:#e0f2fe;border-radius:8px;margin:10px 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.stat{font-size:27px;font-weight:bold;color:#1d4ed8}
-.status{font-weight:bold}.present{color:#15803d}.absent{color:#b91c1c}.leave{color:#b45309}
-.inline{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.inline input{width:auto;min-width:120px;margin:0}
-.staff-login-card{width:100%;max-width:430px;margin:16px auto;padding:24px}
-@media(max-width:700px){.table-wrap{overflow-x:auto}table{min-width:760px}th,td{padding:7px;font-size:13px}.staff-login-card{width:100%;max-width:none;margin:12px 0;padding:20px 16px}.staff-login-card input{font-size:16px;min-width:0}.staff-login-card .inline{width:100%;gap:8px}.staff-login-card .inline input{flex:1;width:1%;min-width:0}.staff-login-card form>button{width:100%;min-height:46px;font-size:16px}.staff-login-card .inline button{min-width:48px;min-height:44px}.staff-login-card p{line-height:1.5}}
+:root{--ink:#172033;--muted:#64748b;--primary:#3157d5;--primary-dark:#2444b5;--line:#e5eaf3;--surface:#fff;--bg:#f4f7fc}
+*{box-sizing:border-box}
+body{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(circle at 10% 5%,#e8efff 0,transparent 34%),radial-gradient(circle at 90% 90%,#e8f8f5 0,transparent 30%),var(--bg);margin:0;color:var(--ink);min-height:100vh}
+header{background:rgba(18,31,67,.97);color:#fff;padding:17px 5%;display:flex;justify-content:space-between;align-items:center;box-shadow:0 8px 24px #14234a18}
+header strong{font-size:17px;letter-spacing:.2px}header a{color:#e5edff;margin-left:18px;text-decoration:none;font-size:14px;font-weight:600}header a:hover{color:#fff}
+.wrap{max-width:1200px;margin:32px auto;padding:0 18px}.wrap>h2{font-size:25px;letter-spacing:-.5px;margin:0 0 18px}
+.card{background:var(--surface);border:1px solid #e9edf5;border-radius:18px;padding:24px;margin:14px 0;box-shadow:0 12px 36px #1d31500d}
+input,button,select,textarea{font:inherit}input,select,textarea{width:100%;padding:13px 14px;border:1px solid #d8dfeb;border-radius:10px;font-size:15px;color:var(--ink);background:#fff;outline:none;transition:border-color .2s,box-shadow .2s}
+input:focus,select:focus,textarea:focus{border-color:#6683ec;box-shadow:0 0 0 4px #3157d51a}
+input{margin:7px 0 17px}label{display:block;font-size:13px;font-weight:700;color:#34415a;margin:0 0 4px}
+button,.btn{background:linear-gradient(135deg,var(--primary),#5274ed);color:#fff;border:0;padding:12px 17px;border-radius:10px;cursor:pointer;text-decoration:none;display:inline-flex;justify-content:center;align-items:center;gap:8px;font-weight:700;box-shadow:0 5px 12px #3157d526;transition:transform .15s,filter .15s}
+button:hover,.btn:hover{filter:brightness(1.04);transform:translateY(-1px)}button:active,.btn:active{transform:translateY(0)}
+.btn-danger{background:#c43e50}.btn-muted{background:#e9eef8;color:#34415a;box-shadow:none}
+table{width:100%;border-collapse:collapse;background:white;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:12px;border-bottom:1px solid #e9edf4}th{background:#f5f7fb;color:#475569;font-size:12px;text-transform:uppercase;letter-spacing:.04em}td{font-size:14px}
+small,.muted{color:var(--muted)}.msg{padding:13px 15px;background:#eaf2ff;border:1px solid #d5e3ff;color:#24468e;border-radius:10px;margin:12px 0;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}.stat{font-size:28px;font-weight:800;color:var(--primary);letter-spacing:-.7px}
+.status{font-weight:700}.present{color:#15803d}.absent{color:#b91c1c}.leave{color:#b45309}
+.inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.inline input{width:auto;min-width:120px;margin:0}
+.staff-login-card{width:100%;max-width:470px;margin:20px auto;padding:32px}
+.auth-card{max-width:470px;margin:24px auto;padding:32px}.auth-heading{font-size:25px;font-weight:800;letter-spacing:-.7px;margin:0 0 7px}.auth-subtitle{color:var(--muted);font-size:14px;line-height:1.65;margin:0 0 25px}.auth-mark{width:48px;height:48px;border-radius:15px;background:linear-gradient(135deg,#3157d5,#6b87f0);color:white;display:grid;place-items:center;font-size:22px;font-weight:800;margin-bottom:20px;box-shadow:0 8px 18px #3157d52e}.auth-card form>button{width:100%;min-height:48px;margin-top:5px}.password-row{display:flex;gap:8px;align-items:center}.password-row input{flex:1;min-width:0}.password-row button{flex:0 0 48px;min-height:46px;padding:8px;margin:7px 0 17px}.auth-footer{margin:18px 0 0;text-align:center;font-size:14px}.auth-footer a{color:var(--primary);font-weight:700;text-decoration:none}.auth-note{background:#f5f7fc;border-radius:10px;padding:12px 14px;color:#64748b;font-size:12px;line-height:1.6;margin-top:20px}
+@media(max-width:700px){.wrap{margin:22px auto;padding:0 14px}.wrap>h2{font-size:22px}.table-wrap{overflow-x:auto}table{min-width:760px}th,td{padding:8px;font-size:13px}.staff-login-card,.auth-card{width:100%;max-width:none;margin:14px 0;padding:25px 20px}.staff-login-card input,.auth-card input{font-size:16px;min-width:0}.staff-login-card .inline,.auth-card .inline{width:100%;gap:8px}.staff-login-card .inline input,.auth-card .inline input{flex:1;width:1%;min-width:0}.staff-login-card form>button{width:100%;min-height:48px;font-size:16px}.staff-login-card .inline button{min-width:48px;min-height:46px}.staff-login-card p{line-height:1.6}header{padding:15px 18px}}
 </style>
 """
 class DatabaseConnection:
@@ -210,10 +217,23 @@ def login():
             return redirect(url_for("dashboard"))
         flash("Incorrect username or password.")
     return page("Admin Login","""
-    <div class="card" style="max-width:430px"><form method="post">
-    <label>Username</label><input name="username" required autocomplete="username">
-    <label>Password</label><div class="inline"><input id="admin-login-password" type="password" name="password" required autocomplete="current-password" style="flex:1"><button type="button" class="btn-muted" onclick="var f=document.getElementById('admin-login-password');var v=f.type==='password';f.type=v?'text':'password';this.textContent=v?'🙈':'👁';">👁</button></div>
-    <button>Login</button></form><p><a href="{{url_for('admin_forgot_password')}}">Forgot Password?</a></p><p class="muted">Before deployment, set strong ADMIN_USERNAME, ADMIN_PASSWORD and SECRET_KEY environment variables.</p></div>
+    <section class="card auth-card">
+      <div class="auth-mark">A</div>
+      <h3 class="auth-heading">Welcome back</h3>
+      <p class="auth-subtitle">Sign in to manage staff, monitor daily attendance and view office check-in records.</p>
+      <form method="post">
+        <label for="admin-username">Admin username</label>
+        <input id="admin-username" name="username" placeholder="Enter admin username" required autocomplete="username">
+        <label for="admin-login-password">Password</label>
+        <div class="password-row">
+          <input id="admin-login-password" type="password" name="password" placeholder="Enter your password" required autocomplete="current-password">
+          <button type="button" class="btn-muted" aria-label="Show password" onclick="var f=document.getElementById('admin-login-password');var v=f.type==='password';f.type=v?'text':'password';this.textContent=v?'Hide':'Show';">Show</button>
+        </div>
+        <button type="submit">Sign in to dashboard <span aria-hidden="true">→</span></button>
+      </form>
+      <p class="auth-footer"><a href="{{url_for('admin_forgot_password')}}">Forgot admin password?</a></p>
+      <div class="auth-note">Secure administrator access. Keep your login credentials private.</div>
+    </section>
     """)
 
 @app.route("/admin/forgot-password",methods=["GET","POST"])
@@ -436,15 +456,24 @@ def employee_attendance():
             return redirect(url_for("employee_location"))
         flash("Invalid Staff ID or password. Please contact admin if you have not received your login.")
     return page("Staff Attendance Login","""
-    <div class="card staff-login-card">
-      <p>Enter your own Staff ID and password. Do not use another employee's account.</p>
+    <section class="card staff-login-card auth-card">
+      <div class="auth-mark">S</div>
+      <h3 class="auth-heading">Welcome to Staff Portal</h3>
+      <p class="auth-subtitle">Sign in with your individual staff credentials to record your office attendance.</p>
       <form method="post">
-        <label>Employee / Staff ID</label><input name="staff_code" required autocomplete="username">
-        <label>Password</label><div class="inline"><input id="staff-login-password" type="password" name="password" required autocomplete="current-password" style="flex:1"><button type="button" class="btn-muted" onclick="var f=document.getElementById('staff-login-password');var v=f.type==='password';f.type=v?'text':'password';this.textContent=v?'🙈':'👁';">👁</button></div>
-        <button>Login & Continue</button>
-      </form><p><a href="{{url_for('staff_forgot_password')}}">Forgot Password?</a></p>
-       <p style="margin-top:14px"><a class="btn-muted" href="{{url_for('login')}}">Go to Admin Dashboard</a></p>
-    </div>
+        <label for="staff-code">Staff ID</label>
+        <input id="staff-code" name="staff_code" placeholder="e.g. MAP3092" required autocomplete="username">
+        <label for="staff-login-password">Password</label>
+        <div class="password-row">
+          <input id="staff-login-password" type="password" name="password" placeholder="Enter your password" required autocomplete="current-password">
+          <button type="button" class="btn-muted" aria-label="Show password" onclick="var f=document.getElementById('staff-login-password');var v=f.type==='password';f.type=v?'text':'password';this.textContent=v?'Hide':'Show';">Show</button>
+        </div>
+        <button type="submit">Sign in & continue <span aria-hidden="true">→</span></button>
+      </form>
+      <p class="auth-footer"><a href="{{url_for('staff_forgot_password')}}">Forgot password?</a></p>
+      <div class="auth-note">Use only your own Staff ID and password. Attendance is verified using your office location.</div>
+      <p class="auth-footer"><a href="{{url_for('login')}}">Administrator? Go to Admin Login</a></p>
+    </section>
     """)
 
 @app.route("/attendance/location",methods=["GET","POST"])
