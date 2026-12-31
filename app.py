@@ -358,7 +358,7 @@ def dashboard():
       </table></div>{% else %}<p class="muted">No pending requests.</p>{% endif %}
     </div>
     <div class="card"><h3>Register staff</h3><form method="post" action="{{url_for('add_staff')}}" class="grid">
-      <div><label>Staff ID (EMP / MAP)</label><input name="staff_code" required placeholder="e.g. EMP001 or MAP3092" pattern="[A-Za-z0-9_-]+" title="Enter a valid Staff ID, for example EMP001 or MAP3092" style="text-transform:uppercase"></div>
+      <div><label>MAP ID</label><input name="staff_code" required placeholder="e.g. MAP3092" pattern="MAP[0-9]+" title="Enter MAP ID in this format: MAP3092" style="text-transform:uppercase"></div>
       <div><label>Full name</label><input name="name" required></div>
       <div><label>Department</label><input name="department" required></div>
       <div><label>Mobile (optional)</label><input name="phone"></div>
