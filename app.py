@@ -303,9 +303,10 @@ def dashboard():
     <div class="card"><h3>Daily Attendance</h3>
       <form method="get" class="inline"><label for="date">Select date:</label><input id="date" type="date" name="date" value="{{selected}}" required><button>Show Attendance</button></form>
       <p class="muted">A staff member is Present after check-in, Absent if no check-in is recorded, and On Leave if admin marks leave for that date.</p>
-      <div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Department</th><th>Check-in</th><th>Check-in Location</th><th>Check-out</th><th>Check-out Location</th><th>Status</th><th>Leave action</th></tr>
-      {% for r in rows %}<tr>
-        <td>{{r.staff_code}}</td><td>{{r.name}}</td><td>{{r.department}}</td>
+      <div style="margin:14px 0"><label for="attendance-search">Search by Staff Name, MAP ID or Mobile Number</label><input id="attendance-search" type="search" placeholder="Enter name, MAP ID or mobile number..." oninput="filterDailyAttendance()" autocomplete="off"></div>
+      <div class="table-wrap"><table id="daily-attendance-table"><tr><th>Staff ID</th><th>Name</th><th>Mobile</th><th>Department</th><th>Check-in</th><th>Check-in Location</th><th>Check-out</th><th>Check-out Location</th><th>Status</th><th>Leave action</th></tr>
+      {% for r in rows %}<tr data-staff-search="{{(r.name ~ ' ' ~ r.staff_code ~ ' ' ~ (r.phone or ''))|lower}}">
+        <td>{{r.staff_code}}</td><td>{{r.name}}</td><td>{{r.phone or '—'}}</td><td>{{r.department}}</td>
         <td>{{r.check_in or '—'}}</td>
         <td>{% if r.check_in_lat is not none and r.check_in_lon is not none %}<a target="_blank" rel="noopener" href="https://www.google.com/maps?q={{r.check_in_lat}},{{r.check_in_lon}}">View Map</a><small> (±{{r.check_in_accuracy if r.check_in_accuracy is defined else 'GPS'}}m)</small>{% else %}—{% endif %}</td>
         <td>{{r.check_out or '—'}}</td>
@@ -317,8 +318,27 @@ def dashboard():
           <form method="post" action="{{url_for('mark_leave')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="leave_date" value="{{selected}}"><input name="reason" placeholder="Reason (optional)"><button class="btn-muted">Mark Leave</button></form>
         {% endif %}</td>
       </tr>{% endfor %}</table></div>
+      <p id="attendance-search-count" class="muted"></p>
       <p><a class="btn" href="{{url_for('export_csv',date=selected)}}">Download this day's CSV</a></p>
     </div>
+    <script>
+    function filterDailyAttendance(){
+      const input=document.getElementById('attendance-search');
+      const query=(input.value||'').trim().toLowerCase();
+      const table=document.getElementById('daily-attendance-table');
+      const rows=Array.from(table.querySelectorAll('tr[data-staff-search]'));
+      let visible=0;
+      rows.forEach(row=>{
+        const match=(row.dataset.staffSearch||'').includes(query);
+        row.style.display=match?'':'none';
+        if(match)visible++;
+      });
+      document.getElementById('attendance-search-count').textContent=query
+        ? visible+' matching staff member(s)'
+        : rows.length+' staff member(s)';
+    }
+    filterDailyAttendance();
+    </script>
     <div class="card"><h3>Staff-wise Attendance Report</h3>
       <p class="muted">Select one employee and a date range to download their attendance history. The CSV includes every date in the selected range, in chronological order.</p>
       <form method="get" action="{{url_for('export_staff_csv')}}" class="grid">
