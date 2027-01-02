@@ -1,4 +1,5 @@
-import os, io, csv, sqlite3, secrets, math, re
+import os, io, csv, sqlite3, secrets, math, re, smtplib
+from email.message import EmailMessage
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 from functools import wraps
@@ -101,6 +102,11 @@ def init_db():
           week_off_date TEXT NOT NULL, reason TEXT DEFAULT '',
           UNIQUE(staff_id,week_off_date),
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
+        con.execute(f\"\"\"CREATE TABLE IF NOT EXISTS leave_requests(
+          id {id_col}, staff_id {staff_id_col} NOT NULL, leave_date TEXT NOT NULL,
+          reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
+          requested_at TEXT NOT NULL, reviewed_at TEXT, reviewer TEXT,
+          FOREIGN KEY(staff_id) REFERENCES staff(id))\"\"\")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS password_reset_requests(
@@ -195,6 +201,25 @@ def distance_metres(lat1,lon1,lat2,lon2):
 
 def now():
     return datetime.now(TZ)
+
+def send_leave_request_email(staff, leave_date, reason):
+    host=os.environ.get('SMTP_HOST','').strip()
+    username=os.environ.get('SMTP_USERNAME','').strip()
+    password=os.environ.get('SMTP_PASSWORD','')
+    sender=os.environ.get('SMTP_FROM_EMAIL',username).strip()
+    if not all([host,username,password,sender]):
+        return False
+    msg=EmailMessage()
+    msg['Subject']=f\"Leave Approval Required - {staff['name']} ({staff['staff_code']})\"
+    msg['From']=sender
+    msg['To']='ram@mapservices.in'
+    msg.set_content(f\"A staff leave request requires your review.\\n\\nStaff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\nDepartment: {staff['department']}\\nLeave Date: {leave_date}\\nReason: {reason}\\n\\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.\")
+    port=int(os.environ.get('SMTP_PORT','587'))
+    with smtplib.SMTP(host,port,timeout=20) as server:
+        server.starttls()
+        server.login(username,password)
+        server.send_message(msg)
+    return True
 
 def valid_day(value):
     try:
@@ -377,6 +402,12 @@ def dashboard():
       </form>
     </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
+    <div class=\"card\"><h3>Staff Leave Requests</h3>
+      {% if leave_requests %}<div class=\"table-wrap\"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Date</th><th>Reason</th><th>Requested</th><th>Action</th></tr>
+      {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td><td>
+        <form method=\"post\" action=\"{{url_for('review_leave_request',request_id=lr.id)}}\" class=\"inline\"><button name=\"decision\" value=\"Approved\">Approve</button><button class=\"btn-danger\" name=\"decision\" value=\"Rejected\">Reject</button></form>
+      </td></tr>{% endfor %}</table></div>{% else %}<p class=\"muted\">No pending leave requests.</p>{% endif %}
+    </div>
     <div class="card"><h3>Staff password reset requests</h3>
       {% if reset_requests %}<div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Requested</th><th>Set New Password</th></tr>
       {% for rr in reset_requests %}<tr><td>{{rr.staff_code}}</td><td>{{rr.name}}</td><td>{{rr.requested_at}}</td><td><form method="post" action="{{url_for('approve_staff_reset',request_id=rr.id)}}" class="inline"><input type="password" name="new_password" minlength="8" placeholder="New password" required><button>Approve & Reset</button></form></td></tr>{% endfor %}
@@ -407,7 +438,8 @@ def dashboard():
     """
     with connect() as con:
         reset_requests=con.execute("SELECT r.id,r.requested_at,s.staff_code,s.name FROM password_reset_requests r JOIN staff s ON s.id=r.staff_id WHERE r.status='Pending' ORDER BY r.requested_at").fetchall()
-    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests)
+        leave_requests=con.execute("SELECT lr.id,lr.leave_date,lr.reason,lr.requested_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.status='Pending' ORDER BY lr.requested_at").fetchall()
+    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests,leave_requests=leave_requests)
 
 @app.route("/office-location",methods=["POST"])
 @admin_required
@@ -775,6 +807,8 @@ def employee_portal():
         return page("Select Duty Type","""
         <div class="card" style="max-width:520px">
           <h3>{{staff.name}} — {{staff.staff_code}}</h3>
+          <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
+          <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
           <p class="muted">Check-In se pehle apni duty select karein. Check-Out selected duty time complete hone ke baad hi enable hoga.</p>
           <form method="get" action="{{url_for('employee_location')}}">
             <input type="hidden" name="action" value="checkin">
@@ -786,7 +820,7 @@ def employee_portal():
             <button type="submit">Continue to Check-In</button>
           </form>
           <p><a href="{{url_for('employee_logout')}}">Logout</a></p>
-        </div>""",staff=staff)
+        </div>""",staff=staff,today=day)
     checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
     duty_type=record["duty_type"] if record["duty_type"] in ("Full Day","Half Day") else "Full Day"
     duty_hours=4.5 if duty_type=="Half Day" else 9
@@ -837,6 +871,77 @@ def employee_portal():
 def employee_logout():
     session.pop("staff_id",None)
     return redirect(url_for("employee_attendance"))
+
+@app.route('/staff/leave-request',methods=['POST'])
+def staff_leave_request():
+    staff_id=session.get('staff_id')
+    if not staff_id: return redirect(url_for('employee_attendance'))
+    leave_date=request.form.get('leave_date','').strip()
+    reason=request.form.get('reason','').strip()
+    try:
+        parsed=date.fromisoformat(leave_date)
+        if parsed.isoformat()!=leave_date or parsed<now().date(): raise ValueError()
+    except (TypeError,ValueError):
+        flash('Please select today or a future leave date.')
+        return redirect(url_for('employee_portal'))
+    if not reason:
+        flash('Please enter the leave reason.')
+        return redirect(url_for('employee_portal'))
+    with connect() as con:
+        staff=con.execute('SELECT * FROM staff WHERE id=? AND active=1',(staff_id,)).fetchone()
+        existing=con.execute(\"SELECT id FROM leave_requests WHERE staff_id=? AND leave_date=? AND status='Pending'\",(staff_id,leave_date)).fetchone()
+        already=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,leave_date)).fetchone()
+        weekoff=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(staff_id,leave_date)).fetchone()
+        if existing or already or weekoff:
+            flash('A leave request or attendance status already exists for this date.')
+            return redirect(url_for('employee_portal'))
+        con.execute(\"INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)\",(staff_id,leave_date,reason,now().isoformat()))
+    try:
+        sent=send_leave_request_email(staff,leave_date,reason)
+        flash('Leave request submitted. Email sent to Ram for approval.' if sent else 'Leave request saved, but email is not configured. Admin must set SMTP settings in Render.')
+    except Exception:
+        app.logger.exception('Leave request email failed')
+        flash('Leave request saved, but email could not be sent. Please inform admin to check SMTP settings.')
+    return redirect(url_for('employee_portal'))
+
+@app.route('/staff/week-off',methods=['POST'])
+def staff_add_week_off():
+    staff_id=session.get('staff_id')
+    if not staff_id: return redirect(url_for('employee_attendance'))
+    week_off_date=request.form.get('week_off_date','').strip()
+    reason=request.form.get('reason','').strip()
+    try:
+        parsed=date.fromisoformat(week_off_date)
+        if parsed.isoformat()!=week_off_date or parsed<now().date(): raise ValueError()
+    except (TypeError,ValueError):
+        flash('Please select today or a future Week Off date.')
+        return redirect(url_for('employee_portal'))
+    with connect() as con:
+        existing=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,week_off_date)).fetchone()
+        if existing:
+            flash('Leave is already marked for this date. Contact admin to change it.')
+            return redirect(url_for('employee_portal'))
+        con.execute('INSERT INTO week_offs(staff_id,week_off_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,week_off_date) DO UPDATE SET reason=excluded.reason',(staff_id,week_off_date,reason))
+    flash('Week Off added successfully.')
+    return redirect(url_for('employee_portal'))
+
+@app.route('/admin/leave-request/<int:request_id>',methods=['POST'])
+@admin_required
+def review_leave_request(request_id):
+    decision=request.form.get('decision','')
+    if decision not in ('Approved','Rejected'): abort(400)
+    with connect() as con:
+        row=con.execute(\"SELECT * FROM leave_requests WHERE id=? AND status='Pending'\",(request_id,)).fetchone()
+        if not row: abort(404)
+        if decision=='Approved':
+            conflict=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(row['staff_id'],row['leave_date'])).fetchone()
+            if conflict:
+                flash('Cannot approve: this date is already marked as Week Off.')
+                return redirect(url_for('dashboard'))
+            con.execute('INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason',(row['staff_id'],row['leave_date'],row['reason']))
+        con.execute('UPDATE leave_requests SET status=?,reviewed_at=?,reviewer=? WHERE id=?',(decision,now().isoformat(),ADMIN_USERNAME,request_id))
+    flash('Leave approved and marked on dashboard.' if decision=='Approved' else 'Leave request rejected.')
+    return redirect(url_for('dashboard',date=row['leave_date']))
 
 @app.route("/week-off/mark",methods=["POST"])
 @admin_required
