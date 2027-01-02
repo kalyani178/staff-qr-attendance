@@ -246,7 +246,7 @@ def send_leave_request_email(staff, leave_date, reason):
     msg=EmailMessage()
     msg['Subject']=f"Leave Approval Required - {staff['name']} ({staff['staff_code']})"
     msg['From']=sender
-    msg['To']='ram@mapservices.in'
+    msg['To']='kalyani@mapservices.in'
     msg.set_content(f"A staff leave request requires your review.\n\nStaff: {staff['name']}\nMAP ID: {staff['staff_code']}\nDepartment: {staff['department']}\nLeave Date: {leave_date}\nReason: {reason}\n\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
     port=int(os.environ.get('SMTP_PORT','587'))
     with smtplib.SMTP(host,port,timeout=20) as server:
@@ -938,7 +938,7 @@ def staff_leave_request():
         con.execute("INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)",(staff_id,leave_date,reason,now().isoformat()))
     try:
         sent=send_leave_request_email(staff,leave_date,reason)
-        flash('Leave request submitted. Email sent to Ram for approval.' if sent else 'Leave request saved, but email is not configured. Admin must set SMTP settings in Render.')
+        flash('Leave request submitted. Email sent to Kalyani for approval.' if sent else 'Leave request saved, but email is not configured. Admin must set SMTP settings in Render.')
     except Exception:
         app.logger.exception('Leave request email failed')
         flash('Leave request saved, but email could not be sent. Please inform admin to check SMTP settings.')
