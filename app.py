@@ -1,4 +1,4 @@
-import os, io, csv, sqlite3, secrets, math, re, smtplib
+import os, io, csv, sqlite3, secrets, math, re, json, urllib.request, urllib.error
 from email.message import EmailMessage
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -211,49 +211,50 @@ def distance_metres(lat1,lon1,lat2,lon2):
 def now():
     return datetime.now(TZ)
 
-def send_leave_decision_email(staff, leave_date, reason, decision):
-    host=os.environ.get('SMTP_HOST','').strip()
-    username=os.environ.get('SMTP_USERNAME','').strip()
-    password=os.environ.get('SMTP_PASSWORD','')
-    sender=os.environ.get('SMTP_FROM_EMAIL',username).strip()
-    recipient=(staff['email'] or '').strip()
-    if not all([host,username,password,sender,recipient]):
+def send_resend_email(recipient, subject, body):
+    api_key=os.environ.get('RESEND_API_KEY','').strip()
+    sender=os.environ.get('RESEND_FROM_EMAIL','').strip()
+    if not api_key or not sender or not recipient:
+        app.logger.error('Resend email settings incomplete: RESEND_API_KEY, RESEND_FROM_EMAIL, or recipient missing')
         return False
-    msg=EmailMessage()
-    msg['Subject']=f"Leave Request {decision} - {leave_date}"
-    msg['From']=sender
-    msg['To']=recipient
-    msg.set_content(
+    payload=json.dumps({"from":sender,"to":[recipient],"subject":subject,"text":body}).encode("utf-8")
+    req=urllib.request.Request(
+        "https://api.resend.com/emails", data=payload,
+        headers={"Authorization":f"Bearer {api_key}","Content-Type":"application/json"},
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req,timeout=20) as response:
+            result=json.loads(response.read().decode("utf-8"))
+            app.logger.info("Resend email accepted; email_id=%s",result.get("id","unknown"))
+            return True
+    except urllib.error.HTTPError as exc:
+        detail=exc.read().decode("utf-8","replace")[:1000]
+        raise RuntimeError(f"Resend API returned HTTP {exc.code}: {detail}") from exc
+
+def send_leave_decision_email(staff, leave_date, reason, decision):
+    recipient=(staff['email'] or '').strip()
+    body=(
         f"Hello {staff['name']},\\n\\nYour leave request has been {decision.lower()}.\\n\\n"
         f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
         f"Leave Date: {leave_date}\\nReason: {reason}\\n\\n"
         "Regards,\\nStaff QR Attendance Admin"
     )
-    port=int(os.environ.get('SMTP_PORT','587'))
-    with smtplib.SMTP(host,port,timeout=20) as server:
-        server.starttls()
-        server.login(username,password)
-        server.send_message(msg)
-    return True
+    return send_resend_email(recipient,f"Leave Request {decision} - {leave_date}",body)
 
 def send_leave_request_email(staff, leave_date, reason):
-    host=os.environ.get('SMTP_HOST','').strip()
-    username=os.environ.get('SMTP_USERNAME','').strip()
-    password=os.environ.get('SMTP_PASSWORD','')
-    sender=os.environ.get('SMTP_FROM_EMAIL',username).strip()
-    if not all([host,username,password,sender]):
-        return False
-    msg=EmailMessage()
-    msg['Subject']=f"Leave Approval Required - {staff['name']} ({staff['staff_code']})"
-    msg['From']=sender
-    msg['To']='kalyani@mapservices.in'
-    msg.set_content(f"A staff leave request requires your review.\n\nStaff: {staff['name']}\nMAP ID: {staff['staff_code']}\nDepartment: {staff['department']}\nLeave Date: {leave_date}\nReason: {reason}\n\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
-    port=int(os.environ.get('SMTP_PORT','587'))
-    with smtplib.SMTP(host,port,timeout=20) as server:
-        server.starttls()
-        server.login(username,password)
-        server.send_message(msg)
-    return True
+    body=(
+        "A staff leave request requires your review.\\n\\n"
+        f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
+        f"Department: {staff['department']}\\nLeave Date: {leave_date}\\n"
+        f"Reason: {reason}\\n\\n"
+        "Please sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request."
+    )
+    return send_resend_email(
+        "kalyani@mapservices.in",
+        f"Leave Approval Required - {staff['name']} ({staff['staff_code']})",
+        body
+    )
 
 def valid_day(value):
     try:
@@ -901,7 +902,7 @@ def employee_portal():
         if(remaining>0)setTimeout(updateDutyCountdown,1000);
         </script>
       {% endif %}
-      <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Leave request Ram ko approval ke liye jayegi. Approval ke baad dashboard par Leave mark hoga.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
+      <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Leave request Kalyani ko approval ke liye jayegi. Approval ke baad dashboard par Leave mark hoga.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
       <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
       <p><a class="btn-muted" href="{{url_for('employee_logout')}}">Logout</a></p>
     </div>
@@ -952,7 +953,7 @@ def staff_leave_request():
         return back('Leave request saved successfully and is pending approval, but email settings are incomplete. Please contact admin.')
     except Exception as exc:
         app.logger.exception('Leave request email failed')
-        return back(f'Leave request saved successfully, but email failed: {type(exc).__name__}. Admin should check Render Logs and SMTP settings.')
+        return back(f'Leave request saved successfully, but email failed: {type(exc).__name__}. Admin should check Render Logs and Resend email settings.')
     
 @app.route('/staff/week-off',methods=['POST'])
 def staff_add_week_off():
@@ -995,10 +996,10 @@ def review_leave_request(request_id):
         if sent:
             flash('Leave decision saved. Email notification sent to staff.')
         else:
-            flash('Leave decision saved, but staff email was not sent. Check staff email and SMTP settings.')
+            flash('Leave decision saved, but staff email was not sent. Check staff email and Resend email settings.')
     except Exception:
         app.logger.exception('Leave decision email failed')
-        flash('Leave decision saved, but staff email could not be sent. Check SMTP settings.')
+        flash('Leave decision saved, but staff email could not be sent. Check Resend email settings.')
     return redirect(url_for('dashboard',date=row['leave_date']))
 
 @app.route("/week-off/mark",methods=["POST"])
