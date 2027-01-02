@@ -576,8 +576,8 @@ def dashboard():
     </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
     <div class="card"><h3>Staff Leave Requests — All Status</h3>
-      <p class="muted">HR can reply to the original Gmail request with APPROVED or REJECTED. Click below to fetch and apply email replies.</p>
-      <form method="post" action="{{url_for('admin_sync_leave_replies')}}" style="margin:12px 0 18px"><button type="submit">Sync HR Email Replies</button></form>
+      <p class="muted">HR email replies are checked automatically every 5 minutes. This page refreshes automatically while any request is Pending.</p>
+      {% if leave_requests and leave_requests|selectattr('status','equalto','Pending')|list %}<script>setTimeout(function(){window.location.reload();},30000);</script>{% endif %}
       {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Requested</th><th>Status</th><th>Reviewed At</th><th>Action</th></tr>
       {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td>
         <td><strong class="status {{'present' if lr.status=='Approved' else ('absent' if lr.status=='Rejected' else '')}}">{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td><td>
@@ -1037,6 +1037,7 @@ def employee_portal():
         return page("Select Duty Type","""
         <div class="card" style="max-width:520px">
           <h3>{{staff.name}} — {{staff.staff_code}}</h3>
+          {% if my_leave_requests and my_leave_requests|selectattr('status','equalto','Pending')|list %}<script>setTimeout(function(){window.location.reload();},30000);</script>{% endif %}
           <div class="card" style="text-align:left"><h3>My Leave Request Status</h3>{% if my_leave_requests %}<div class="table-wrap"><table><tr><th>Leave Period</th><th>Reason</th><th>Status</th><th>Reviewed</th></tr>{% for lr in my_leave_requests %}<tr><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td><strong>{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No leave requests submitted yet.</p>{% endif %}</div>
       <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}"><label>From Date</label><input type="date" name="from_date" min="{{today}}" required><label>To Date</label><input type="date" name="to_date" min="{{today}}" required><p class="muted" style="margin-top:-8px">Select the complete leave period. Total days will be calculated automatically.</p><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
           <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
@@ -1062,6 +1063,7 @@ def employee_portal():
     <div class="card" style="max-width:560px;text-align:center">
       <h3>{{staff.name}} — {{staff.staff_code}}</h3>
       <p class="muted">{{staff.department}} · {{day}} · India time</p>
+      {% if my_leave_requests and my_leave_requests|selectattr('status','equalto','Pending')|list %}<script>setTimeout(function(){window.location.reload();},30000);</script>{% endif %}
       <div class="card" style="text-align:left"><h3>My Leave Request Status</h3>
         {% if my_leave_requests %}<div class="table-wrap"><table><tr><th>Leave Period</th><th>Reason</th><th>Status</th><th>Reviewed</th></tr>
         {% for lr in my_leave_requests %}<tr><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td>
