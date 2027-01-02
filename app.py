@@ -1,4 +1,4 @@
-import os, io, csv, sqlite3, secrets, math, re, json, urllib.request, urllib.error
+import os, io, csv, sqlite3, secrets, math, re, json, base64, urllib.request, urllib.error, urllib.parse
 from email.message import EmailMessage
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -211,50 +211,66 @@ def distance_metres(lat1,lon1,lat2,lon2):
 def now():
     return datetime.now(TZ)
 
-def send_resend_email(recipient, subject, body):
-    api_key=os.environ.get('RESEND_API_KEY','').strip()
-    sender=os.environ.get('RESEND_FROM_EMAIL','').strip()
-    if not api_key or not sender or not recipient:
-        app.logger.error('Resend email settings incomplete: RESEND_API_KEY, RESEND_FROM_EMAIL, or recipient missing')
-        return False
-    payload=json.dumps({"from":sender,"to":[recipient],"subject":subject,"text":body}).encode("utf-8")
-    req=urllib.request.Request(
-        "https://api.resend.com/emails", data=payload,
-        headers={"Authorization":f"Bearer {api_key}","Content-Type":"application/json"},
-        method="POST"
-    )
+def gmail_oauth_config():
+    client_id=os.environ.get("GMAIL_CLIENT_ID","").strip()
+    client_secret=os.environ.get("GMAIL_CLIENT_SECRET","").strip()
+    redirect_uri=os.environ.get("GMAIL_REDIRECT_URI","").strip()
+    if not client_id or not client_secret or not redirect_uri:
+        raise RuntimeError("Gmail OAuth settings are incomplete. Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET and GMAIL_REDIRECT_URI in Render.")
+    return client_id,client_secret,redirect_uri
+
+def gmail_api_request(url, data, headers=None):
+    req=urllib.request.Request(url,data=data,headers=headers or {},method="POST")
     try:
-        with urllib.request.urlopen(req,timeout=20) as response:
-            result=json.loads(response.read().decode("utf-8"))
-            app.logger.info("Resend email accepted; email_id=%s",result.get("id","unknown"))
-            return True
+        with urllib.request.urlopen(req,timeout=25) as response:
+            return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail=exc.read().decode("utf-8","replace")[:1000]
-        raise RuntimeError(f"Resend API returned HTTP {exc.code}: {detail}") from exc
+        raise RuntimeError(f"Gmail API returned HTTP {exc.code}: {detail}") from exc
+
+def send_gmail_api_email(recipient, subject, body):
+    refresh_token=os.environ.get("GMAIL_REFRESH_TOKEN","").strip()
+    if not refresh_token:
+        app.logger.error("Gmail API is not connected: GMAIL_REFRESH_TOKEN is missing")
+        return False
+    client_id,client_secret,_=gmail_oauth_config()
+    token=gmail_api_request("https://oauth2.googleapis.com/token",urllib.parse.urlencode({
+        "client_id":client_id,"client_secret":client_secret,"refresh_token":refresh_token,
+        "grant_type":"refresh_token"
+    }).encode("utf-8"),{"Content-Type":"application/x-www-form-urlencoded"})
+    access_token=token.get("access_token")
+    if not access_token:
+        raise RuntimeError("Google did not return an access token. Reconnect Gmail API.")
+    message=EmailMessage()
+    message["To"]=recipient
+    message["From"]=os.environ.get("GMAIL_FROM_EMAIL","kalyani@mapservices.in").strip()
+    message["Subject"]=subject
+    message.set_content(body)
+    raw=base64.urlsafe_b64encode(message.as_bytes()).decode("ascii").rstrip("=")
+    result=gmail_api_request("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        json.dumps({"raw":raw}).encode("utf-8"),
+        {"Authorization":f"Bearer {access_token}","Content-Type":"application/json"})
+    app.logger.info("Gmail API accepted email; message_id=%s",result.get("id","unknown"))
+    return True
 
 def send_leave_decision_email(staff, leave_date, reason, decision):
     recipient=(staff['email'] or '').strip()
-    body=(
-        f"Hello {staff['name']},\\n\\nYour leave request has been {decision.lower()}.\\n\\n"
-        f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
-        f"Leave Date: {leave_date}\\nReason: {reason}\\n\\n"
-        "Regards,\\nStaff QR Attendance Admin"
-    )
-    return send_resend_email(recipient,f"Leave Request {decision} - {leave_date}",body)
+    if not recipient:
+        app.logger.error("Leave decision email skipped: staff email is missing")
+        return False
+    body=(f"Hello {staff['name']},\\n\\nYour leave request has been {decision.lower()}.\\n\\n"
+          f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
+          f"Leave Date: {leave_date}\\nReason: {reason}\\n\\n"
+          "Regards,\\nStaff QR Attendance Admin")
+    return send_gmail_api_email(recipient,f"Leave Request {decision} - {leave_date}",body)
 
 def send_leave_request_email(staff, leave_date, reason):
-    body=(
-        "A staff leave request requires your review.\\n\\n"
-        f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
-        f"Department: {staff['department']}\\nLeave Date: {leave_date}\\n"
-        f"Reason: {reason}\\n\\n"
-        "Please sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request."
-    )
-    return send_resend_email(
-        "kalyani@mapservices.in",
-        f"Leave Approval Required - {staff['name']} ({staff['staff_code']})",
-        body
-    )
+    body=("A staff leave request requires your review.\\n\\n"
+          f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
+          f"Department: {staff['department']}\\nLeave Date: {leave_date}\\n"
+          f"Reason: {reason}\\n\\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
+    return send_gmail_api_email("kalyani@mapservices.in",
+        f"Leave Approval Required - {staff['name']} ({staff['staff_code']})",body)
 
 def valid_day(value):
     try:
@@ -278,6 +294,47 @@ def page(title,body,**ctx):
     {% if request.args.get('leave_status') %}<div class="msg" role="status">{{request.args.get('leave_status')}}</div>{% endif %}
     {% with messages=get_flashed_messages() %}{% for m in messages %}<div class="msg">{{m}}</div>{% endfor %}{% endwith %}
     """+body+"</main>",**ctx)
+
+@app.route("/gmail/connect")
+@admin_required
+def gmail_connect():
+    try:
+        client_id,_,redirect_uri=gmail_oauth_config()
+    except Exception as exc:
+        return str(exc),500
+    state=secrets.token_urlsafe(32)
+    session["gmail_oauth_state"]=state
+    params={"client_id":client_id,"redirect_uri":redirect_uri,"response_type":"code",
+            "scope":"https://www.googleapis.com/auth/gmail.send","access_type":"offline",
+            "prompt":"consent","include_granted_scopes":"true","state":state}
+    return redirect("https://accounts.google.com/o/oauth2/v2/auth?"+urllib.parse.urlencode(params))
+
+@app.route("/oauth2callback")
+@admin_required
+def oauth2callback():
+    if request.args.get("error"):
+        return "Google authorization was not completed: "+request.args.get("error",""),400
+    expected=session.pop("gmail_oauth_state",None)
+    received=request.args.get("state","")
+    if not expected or not secrets.compare_digest(expected,received):
+        abort(400,"Invalid OAuth state. Please open /gmail/connect again.")
+    code=request.args.get("code","")
+    if not code:
+        abort(400,"Google authorization code is missing.")
+    client_id,client_secret,redirect_uri=gmail_oauth_config()
+    token=gmail_api_request("https://oauth2.googleapis.com/token",urllib.parse.urlencode({
+        "code":code,"client_id":client_id,"client_secret":client_secret,
+        "redirect_uri":redirect_uri,"grant_type":"authorization_code"
+    }).encode("utf-8"),{"Content-Type":"application/x-www-form-urlencoded"})
+    refresh_token=token.get("refresh_token")
+    if not refresh_token:
+        return "Google did not provide a refresh token. Open /gmail/connect again and approve access.",400
+    return page("Gmail API Authorization Successful","""
+      <section class="card"><h3>Copy this refresh token securely</h3>
+      <p>Add it to Render Environment as <strong>GMAIL_REFRESH_TOKEN</strong>. Do not share it.</p>
+      <textarea rows="5" readonly onclick="this.select()">{{refresh_token}}</textarea>
+      <p>After saving the variable in Render, deploy the latest commit and test a leave request.</p></section>
+    """,refresh_token=refresh_token)
 
 @app.route("/")
 def home():
@@ -953,7 +1010,7 @@ def staff_leave_request():
         return back('Leave request saved successfully and is pending approval, but email settings are incomplete. Please contact admin.')
     except Exception as exc:
         app.logger.exception('Leave request email failed')
-        return back(f'Leave request saved successfully, but email failed: {type(exc).__name__}. Admin should check Render Logs and Resend email settings.')
+        return back(f'Leave request saved successfully, but email failed: {type(exc).__name__}. Admin should check Render Logs and Gmail API settings.')
     
 @app.route('/staff/week-off',methods=['POST'])
 def staff_add_week_off():
@@ -996,10 +1053,10 @@ def review_leave_request(request_id):
         if sent:
             flash('Leave decision saved. Email notification sent to staff.')
         else:
-            flash('Leave decision saved, but staff email was not sent. Check staff email and Resend email settings.')
+            flash('Leave decision saved, but staff email was not sent. Check staff email and Gmail API settings.')
     except Exception:
         app.logger.exception('Leave decision email failed')
-        flash('Leave decision saved, but staff email could not be sent. Check Resend email settings.')
+        flash('Leave decision saved, but staff email could not be sent. Check Gmail API settings.')
     return redirect(url_for('dashboard',date=row['leave_date']))
 
 @app.route("/week-off/mark",methods=["POST"])
