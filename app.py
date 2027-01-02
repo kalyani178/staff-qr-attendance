@@ -117,6 +117,15 @@ def init_db():
             columns={row["name"] for row in con.execute("PRAGMA table_info(staff)").fetchall()}
             if "password_hash" not in columns:
                 con.execute("ALTER TABLE staff ADD COLUMN password_hash TEXT")
+        # Add duty type safely for existing attendance records.
+        if DATABASE_URL:
+            attendance_columns={row["column_name"] for row in con.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='attendance'").fetchall()}
+            if "duty_type" not in attendance_columns:
+                con.execute("ALTER TABLE attendance ADD COLUMN duty_type TEXT NOT NULL DEFAULT 'Full Day'")
+        else:
+            attendance_columns={row["name"] for row in con.execute("PRAGMA table_info(attendance)").fetchall()}
+            if "duty_type" not in attendance_columns:
+                con.execute("ALTER TABLE attendance ADD COLUMN duty_type TEXT NOT NULL DEFAULT 'Full Day'")
         # Initialize the office location from the coordinates provided by the admin.
         # INSERT OR IGNORE preserves any office location already configured in this database.
         con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('office_lat','18.423698')")
@@ -514,6 +523,10 @@ def employee_location():
     if not staff_id:
         return redirect(url_for("employee_attendance"))
     action=request.args.get("action","checkin") if request.method=="GET" else request.form.get("action","checkin")
+    duty_type=request.args.get("duty_type","Full Day") if request.method=="GET" else request.form.get("duty_type","Full Day")
+    if duty_type not in ("Full Day","Half Day"):
+        duty_type="Full Day"
+    duty_hours=4.5 if duty_type=="Half Day" else 9
     if action not in ("checkin","checkout"):
         abort(400)
     with connect() as con:
@@ -530,7 +543,8 @@ def employee_location():
             if not record or not record["check_in"] or record["check_out"]:
                 return redirect(url_for("employee_portal"))
             checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
-            eligible_at=checkin_at+timedelta(hours=9)
+            required_hours=4.5 if record["duty_type"]=="Half Day" else 9
+            eligible_at=checkin_at+timedelta(hours=required_hours)
             if now()<eligible_at:
                 return redirect(url_for("employee_portal"))
         return page("Verify Office Location","""
@@ -542,6 +556,7 @@ def employee_location():
           <p id="location-accuracy" class="muted">GPS accuracy: waiting for signal</p>
           <form id="location-form" method="post">
             <input type="hidden" name="action" value="{{action}}">
+            <input type="hidden" name="duty_type" value="{{duty_type}}">
             <input type="hidden" name="latitude" id="latitude">
             <input type="hidden" name="longitude" id="longitude">
             <input type="hidden" name="accuracy" id="accuracy">
@@ -591,7 +606,7 @@ def employee_location():
         }
         startLocation();
         </script>
-        """,staff=staff,action=action)
+        """,staff=staff,action=action,duty_type=duty_type)
     try:
         lat=float(request.form.get("latitude"));lon=float(request.form.get("longitude"));accuracy=float(request.form.get("accuracy"))
         if not (-90<=lat<=90 and -180<=lon<=180):raise ValueError()
@@ -625,12 +640,12 @@ def employee_location():
             record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff["id"],day)).fetchone()
             if action=="checkin":
                 if record is None:
-                    con.execute("INSERT INTO attendance(staff_id,attendance_date,check_in) VALUES(?,?,?)",(staff["id"],day,stamp))
+                    con.execute("INSERT INTO attendance(staff_id,attendance_date,check_in,duty_type) VALUES(?,?,?,?)",(staff["id"],day,stamp,duty_type))
                     con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_in_lat,check_in_lon,check_in_accuracy)
                       VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
                       check_in_lat=excluded.check_in_lat,check_in_lon=excluded.check_in_lon,check_in_accuracy=excluded.check_in_accuracy""",
                       (staff["id"],day,lat,lon,accuracy))
-                    status="Check-in recorded";detail="Your attendance entry has been saved. Your 9-hour duty timer has started."
+                    status="Check-in recorded";detail=f"Your {duty_type} attendance is saved. Your {duty_hours:g}-hour duty timer has started."
                 else:
                     status="Check-in already recorded";detail="Today's check-in is already saved."
             else:
@@ -638,11 +653,12 @@ def employee_location():
                     status="Check-Out unavailable";detail="There is no open check-in available to check out."
                 else:
                     checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
-                    eligible_at=checkin_at+timedelta(hours=9)
+                    required_hours=4.5 if record["duty_type"]=="Half Day" else 9
+                    eligible_at=checkin_at+timedelta(hours=required_hours)
                     if t<eligible_at:
                         remaining=max(0,int((eligible_at-t).total_seconds()))
                         status="Check-Out not available yet"
-                        detail=f"Complete 9 hours of duty. Please wait {remaining//3600}h {(remaining%3600)//60}m."
+                        detail=f"Complete {required_hours:g} hours of duty. Please wait {remaining//3600}h {(remaining%3600)//60}m."
                     else:
                         con.execute("UPDATE attendance SET check_out=? WHERE id=? AND check_out IS NULL",(stamp,record["id"]))
                         con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_out_lat,check_out_lon,check_out_accuracy)
@@ -674,9 +690,25 @@ def employee_portal():
         session.clear()
         return redirect(url_for("employee_attendance"))
     if not record or not record["check_in"]:
-        return redirect(url_for("employee_location",action="checkin"))
+        return page("Select Duty Type","""
+        <div class="card" style="max-width:520px">
+          <h3>{{staff.name}} — {{staff.staff_code}}</h3>
+          <p class="muted">Check-In se pehle apni duty select karein. Check-Out selected duty time complete hone ke baad hi enable hoga.</p>
+          <form method="get" action="{{url_for('employee_location')}}">
+            <input type="hidden" name="action" value="checkin">
+            <label for="duty_type">Duty Type</label>
+            <select id="duty_type" name="duty_type" required>
+              <option value="Full Day">Full Day — 9 Hours</option>
+              <option value="Half Day">Half Day — 4.5 Hours</option>
+            </select>
+            <button type="submit">Continue to Check-In</button>
+          </form>
+          <p><a href="{{url_for('employee_logout')}}">Logout</a></p>
+        </div>""",staff=staff)
     checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
-    eligible_at=checkin_at+timedelta(hours=9)
+    duty_type=record["duty_type"] if record["duty_type"] in ("Full Day","Half Day") else "Full Day"
+    duty_hours=4.5 if duty_type=="Half Day" else 9
+    eligible_at=checkin_at+timedelta(hours=duty_hours)
     remaining=max(0,int((eligible_at-now()).total_seconds()))
     checkout_ready=remaining==0 and not record["check_out"]
     return page("My Staff Attendance","""
@@ -685,15 +717,15 @@ def employee_portal():
       <p class="muted">{{staff.department}} · {{day}} · India time</p>
       <div class="grid">
         <div class="card"><small>Check-In Time</small><div class="stat">{{record.check_in}}</div></div>
-        <div class="card"><small>Required Duty</small><div class="stat">09:00:00</div></div>
+        <div class="card"><small>Duty Type / Required Duty</small><div class="stat">{{duty_type}}</div><strong>{{'04:30:00' if duty_type=='Half Day' else '09:00:00'}}</strong></div>
       </div>
       {% if record.check_out %}
         <h3 class="status present">Check-Out Completed</h3>
         <p>Check-Out Time: <strong>{{record.check_out}}</strong></p>
       {% else %}
-        <h3 id="duty-state">{% if checkout_ready %}9 hours completed — Check-Out is available{% else %}9-hour duty in progress{% endif %}</h3>
+        <h3 id="duty-state">{% if checkout_ready %}Duty completed — Check-Out is available{% else %}{{duty_type}} duty in progress{% endif %}</h3>
         <div class="stat" id="duty-countdown" data-remaining="{{remaining}}">{{'%02d'|format(remaining//3600)}}:{{'%02d'|format((remaining%3600)//60)}}:{{'%02d'|format(remaining%60)}}</div>
-        <p class="muted" id="duty-message">{% if checkout_ready %}You can now manually check out after office location verification.{% else %}Check-Out will become available after 9 hours from your Check-In time.{% endif %}</p>
+        <p class="muted" id="duty-message">{% if checkout_ready %}You can now manually check out after office location verification.{% else %}Check-Out will become available after {{'4.5' if duty_type=='Half Day' else '9'}} hours from your Check-In time.{% endif %}</p>
         <a id="checkout-button" class="btn" href="{{url_for('employee_location',action='checkout')}}" {% if not checkout_ready %}style="pointer-events:none;opacity:.45" aria-disabled="true"{% endif %}>Verify Location &amp; Check Out</a>
         <script>
         let remaining=Number(document.getElementById('duty-countdown').dataset.remaining);
@@ -703,7 +735,7 @@ def employee_portal():
         const message=document.getElementById('duty-message');
         function updateDutyCountdown(){
           if(remaining<=0){
-            countdown.textContent='00:00:00';state.textContent='9 hours completed — Check-Out is available';
+            countdown.textContent='00:00:00';state.textContent='Duty completed — Check-Out is available';
             message.textContent='You can now manually check out after office location verification.';
             checkout.style.pointerEvents='auto';checkout.style.opacity='1';checkout.removeAttribute('aria-disabled');return;
           }
@@ -716,7 +748,7 @@ def employee_portal():
       {% endif %}
       <p><a class="btn-muted" href="{{url_for('employee_logout')}}">Logout</a></p>
     </div>
-    """,staff=staff,record=record,day=day,remaining=remaining,checkout_ready=checkout_ready)
+    """,staff=staff,record=record,day=day,remaining=remaining,checkout_ready=checkout_ready,duty_type=duty_type)
 
 
 @app.route("/attendance/logout")
