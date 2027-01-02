@@ -1224,7 +1224,7 @@ def sync_leave_email_replies():
         if not decision:
             continue
         start_date=date.fromisoformat(row["leave_date"])
-        end_date=date.fromisoformat(row.get("to_date") or row["leave_date"])
+        end_date=date.fromisoformat(row["to_date"] or row["leave_date"])
         if decision=="Approved":
             day=start_date
             conflict_date=None
