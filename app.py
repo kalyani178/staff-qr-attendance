@@ -1276,7 +1276,12 @@ def sync_leave_email_replies():
             days=(end_date-start_date).days+1
             period=f"{start_date.isoformat()} to {end_date.isoformat()} ({days} day(s))"
             try:
-                send_leave_decision_email(row,period,row["reason"],decision)
+                staff_data=dict(row)
+                email_sent=send_leave_decision_email(staff_data,period,staff_data.get("reason",""),decision)
+                if not email_sent:
+                    app.logger.error("Staff decision email was not sent for request %s; staff email may be missing",row["id"])
+                else:
+                    app.logger.info("Staff decision email sent for request %s to %s",row["id"],staff_data.get("email",""))
             except Exception:
                 app.logger.exception("Staff decision email failed for request %s",row["id"])
             processed+=1
