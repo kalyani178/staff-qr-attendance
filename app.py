@@ -325,8 +325,8 @@ def send_leave_request_email(staff, leave_date, reason, request_id):
     body=(f"Leave Request ID: {request_id}\\n\\nA staff leave request from {staff['name']} requires your review.\\n\\n"
           f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
           f"Department: {staff['department']}\\nLeave Date: {leave_date}\\n"
-          f"Reason: {reason}\\n\\nReply to this same email with only APPROVED or REJECTED on the first line.")
-    html_body=leave_email_html("Leave Request Received",f"Request ID: {request_id}. Reply to this email with APPROVED or REJECTED on the first line.",staff,leave_date,reason,"Pending")
+          f"Reason: {reason}\\n\\nReply to this same email. For full approval, write APPROVED on the first line. For partial approval, write APPROVED on the first line, then APPROVED FROM: DD-MM-YYYY and APPROVED TO: DD-MM-YYYY. For rejection, write REJECTED on the first line.")
+    html_body=leave_email_html("Leave Request Received",f"Request ID: {request_id}. Reply APPROVED or REJECTED on the first line. For partial approval, also include APPROVED FROM: DD-MM-YYYY and APPROVED TO: DD-MM-YYYY.",staff,leave_date,reason,"Pending")
     result=send_gmail_api_email("kalyani@mapservices.in",
         f"Leave Approval Required - Request #{request_id} - {staff['name']} ({staff['staff_code']})",body,html_body)
     if result and result.get("threadId"):
@@ -1226,6 +1226,35 @@ def gmail_decode_message_part(part):
             return ""
     return "".join(gmail_decode_message_part(p) for p in (part.get("parts") or []))
 
+def parse_hr_approved_range(reply_text, requested_start, requested_end):
+    # If HR only replies APPROVED, approve the complete requested range.
+    lines=[line.strip() for line in reply_text.splitlines() if line.strip()]
+    first=lines[0].upper() if lines else ""
+    if first != "APPROVED":
+        return None
+    from_match=re.search(r"^APPROVED\\s+FROM\\s*:\\s*(\\d{2}-\\d{2}-\\d{4}|\\d{4}-\\d{2}-\\d{2})\\s*$", reply_text, re.I|re.M)
+    to_match=re.search(r"^APPROVED\\s+TO\\s*:\\s*(\\d{2}-\\d{2}-\\d{4}|\\d{4}-\\d{2}-\\d{2})\\s*$", reply_text, re.I|re.M)
+    if not from_match and not to_match:
+        return (requested_start, requested_end)
+    if not from_match or not to_match:
+        raise ValueError("HR partial approval must include both APPROVED FROM and APPROVED TO dates.")
+    def parse_date(value):
+        value=value.strip()
+        for fmt in ("%d-%m-%Y","%Y-%m-%d"):
+            try:
+                return datetime.strptime(value,fmt).date()
+            except ValueError:
+                pass
+        raise ValueError("Invalid date in HR partial approval.")
+    approved_start=parse_date(from_match.group(1))
+    approved_end=parse_date(to_match.group(1))
+    if approved_start>approved_end:
+        raise ValueError("HR approved FROM date is after TO date.")
+    if approved_start<requested_start or approved_end>requested_end:
+        raise ValueError("HR approved dates must be within the staff requested leave dates.")
+    return (approved_start,approved_end)
+
+
 def sync_leave_email_replies():
     access_token=gmail_access_token()
     headers={"Authorization":f"Bearer {access_token}"}
@@ -1242,6 +1271,7 @@ def sync_leave_email_replies():
             messages=thread.get("messages",[])
             messages.sort(key=lambda m:int(m.get("internalDate","0")))
             decision=None
+            reply_text=""
             hr_email=os.environ.get("GMAIL_FROM_EMAIL","kalyani@mapservices.in").strip().lower()
             for msg in messages[1:]:
                 msg_headers={h.get("name","").lower():h.get("value","") for h in (msg.get("payload") or {}).get("headers",[])}
@@ -1251,11 +1281,19 @@ def sync_leave_email_replies():
                 first=next((line.strip().upper() for line in text_body.splitlines() if line.strip()),"")
                 if first in ("APPROVED","REJECTED"):
                     decision="Approved" if first=="APPROVED" else "Rejected"
+                    reply_text=text_body
             if not decision:
                 continue
-            start_date=date.fromisoformat(row["leave_date"])
-            end_date=date.fromisoformat(row["to_date"] or row["leave_date"])
+            requested_start=date.fromisoformat(row["leave_date"])
+            requested_end=date.fromisoformat(row["to_date"] or row["leave_date"])
+            start_date,end_date=requested_start,requested_end
             if decision=="Approved":
+                try:
+                    approved_range=parse_hr_approved_range(reply_text,requested_start,requested_end)
+                except ValueError as exc:
+                    app.logger.warning("Email approval for request %s ignored: %s",row["id"],exc)
+                    continue
+                start_date,end_date=approved_range
                 day=start_date
                 conflict_date=None
                 while day<=end_date:
@@ -1276,7 +1314,7 @@ def sync_leave_email_replies():
             con.execute("UPDATE leave_requests SET status=?,reviewed_at=?,reviewer=? WHERE id=? AND status='Pending'",
                         (decision,now().isoformat(),"Email Reply - HR",row["id"]))
             days=(end_date-start_date).days+1
-            period=f"{start_date.isoformat()} to {end_date.isoformat()} ({days} day(s))"
+            period=f"{start_date.strftime('%d-%m-%Y')} to {end_date.strftime('%d-%m-%Y')} ({days} day(s))"
             try:
                 staff_data=dict(row)
                 email_sent=send_leave_decision_email(staff_data,period,staff_data.get("reason",""),decision)
