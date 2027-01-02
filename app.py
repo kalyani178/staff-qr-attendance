@@ -537,6 +537,11 @@ def employee_location():
         day=now().date().isoformat()
         record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff_id,day)).fetchone()
     if request.method=="GET":
+        if action=="checkin" and not record:
+            # Show duty selection before starting GPS check-in.
+            # The selection page sends the chosen duty_type back to this route.
+            if not request.args.get("duty_type"):
+                return redirect(url_for("employee_portal"))
         if action=="checkin" and record:
             return redirect(url_for("employee_portal"))
         if action=="checkout":
