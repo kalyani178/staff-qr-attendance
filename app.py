@@ -605,11 +605,12 @@ def dashboard():
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
     <div class="card"><h3>Staff Leave Requests — All Status</h3>
       <p class="muted">HR email replies are checked automatically every 5 minutes. This page refreshes automatically while any request is Pending.</p>
+      <form method="post" action="{{url_for('delete_all_leave_requests')}}" onsubmit="return confirm('Permanently delete ALL staff Leave Requests (Pending, Approved and Rejected) and matching Leave entries created by Approved requests? Week Off entries and Leave entries with different dates/reasons will remain. This cannot be undone.');" style="margin:12px 0"><button type="submit" class="btn-danger">Delete All Leave Requests &amp; Matching Approved Leaves</button></form>
       {% if leave_requests and leave_requests|selectattr('status','equalto','Pending')|list %}<script>setTimeout(function(){window.location.reload();},30000);</script>{% endif %}
       {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Requested</th><th>Status</th><th>Reviewed At</th><th>Action</th></tr>
       {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td>
         <td><strong class="status {{'present' if lr.status=='Approved' else ('absent' if lr.status=='Rejected' else '')}}">{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td><td>
-        {% if lr.status == 'Pending' %}<form method="post" action="{{url_for('review_leave_request',request_id=lr.id)}}" class="leave-action-form"><button name="decision" value="Approved">Approve</button><button class="btn-danger" name="decision" value="Rejected">Reject</button></form>{% endif %}{% if lr.id == 10 and lr.staff_code == 'MAP3111' %}<form method="post" action="{{url_for('delete_test_leave_request',request_id=lr.id)}}" onsubmit="return confirm('Permanently delete TEST leave request #10 for MAP3111 and its matching approved Leave entries? Other records will remain unchanged.');"><button type="submit" class="btn-danger">Delete Test Request #10</button></form>{% elif lr.status != 'Pending' %}—{% endif %}
+        {% if lr.status == 'Pending' %}<form method="post" action="{{url_for('review_leave_request',request_id=lr.id)}}" class="leave-action-form"><button name="decision" value="Approved">Approve</button><button class="btn-danger" name="decision" value="Rejected">Reject</button></form>{% endif %}{% if lr.status != 'Pending' %}—{% endif %}
       </td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No leave requests found.</p>{% endif %}
     </div>
     <div class="card"><h3>Leave Request History</h3>
@@ -1297,31 +1298,26 @@ def staff_add_week_off():
     return redirect(url_for('employee_portal'))
 
 
-@app.route("/admin/leave-request/<int:request_id>/delete-test",methods=["POST"])
+@app.route("/admin/leave-requests/delete-all",methods=["POST"])
 @admin_required
-def delete_test_leave_request(request_id):
-    # Deliberately restricted to the explicitly identified test request.
-    if request_id != 10:
-        abort(404)
+def delete_all_leave_requests():
+    # Remove all request records, plus Leave rows that match an Approved
+    # request's staff, requested date range, and exact reason. Manual Leave
+    # rows with different reasons/dates and all Week Off rows remain untouched.
     with connect() as con:
-        row=con.execute("""SELECT lr.*,s.staff_code,s.name
-          FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id
-          WHERE lr.id=?""",(request_id,)).fetchone()
-        if not row or row["staff_code"] != "MAP3111":
-            abort(404)
-        start_date=row["leave_date"]
-        end_date=row.get("to_date") or start_date
-        # Leave rows do not carry a request ID, so remove only matching
-        # staff/date/reason entries within this test request's requested period.
-        con.execute("""DELETE FROM leaves
-          WHERE staff_id=? AND leave_date>=? AND leave_date<=? AND reason=?""",
-          (row["staff_id"],start_date,end_date,row["reason"]))
-        removed=con.execute("SELECT changes() AS n").fetchone()["n"] if not DATABASE_URL else None
-        if DATABASE_URL:
-            # psycopg rowcount is available from the DELETE cursor.
-            pass
-        con.execute("DELETE FROM leave_requests WHERE id=? AND staff_id=?",(request_id,row["staff_id"]))
-    flash("Test leave request #10 and its matching approved Leave entries were deleted.")
+        approved = con.execute("""SELECT staff_id,leave_date,to_date,reason
+          FROM leave_requests WHERE status='Approved'""").fetchall()
+        removed_leave_days = 0
+        for lr in approved:
+            start_date = lr["leave_date"]
+            end_date = lr["to_date"] or start_date
+            cur = con.execute("""DELETE FROM leaves
+              WHERE staff_id=? AND leave_date>=? AND leave_date<=? AND reason=?""",
+              (lr["staff_id"],start_date,end_date,lr["reason"]))
+            removed_leave_days += max(cur.rowcount, 0)
+        request_cur = con.execute("DELETE FROM leave_requests")
+        removed_requests = max(request_cur.rowcount, 0)
+    flash(f"Deleted {removed_requests} leave request(s) and {removed_leave_days} matching approved Leave day(s). Manual Leave entries with different dates/reasons and all Week Off entries were kept.")
     return redirect(url_for("dashboard",tab="leave"))
 
 @app.route('/admin/leave-request/<int:request_id>',methods=['POST'])
