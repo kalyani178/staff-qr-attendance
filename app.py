@@ -84,7 +84,7 @@ def init_db():
     with connect() as con:
         con.execute(f"""CREATE TABLE IF NOT EXISTS staff(
           id {id_col}, staff_code TEXT UNIQUE NOT NULL,
-          name TEXT NOT NULL, department TEXT NOT NULL, phone TEXT,
+          name TEXT NOT NULL, department TEXT NOT NULL, phone TEXT, email TEXT,
           qr_token TEXT UNIQUE NOT NULL, password_hash TEXT, active INTEGER NOT NULL DEFAULT 1,
           created_at TEXT NOT NULL)""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS attendance(
@@ -119,6 +119,15 @@ def init_db():
           check_in_accuracy REAL, check_out_lat REAL, check_out_lon REAL,
           check_out_accuracy REAL, FOREIGN KEY(staff_id) REFERENCES staff(id),
           UNIQUE(staff_id,attendance_date))""")
+        # Add email field to existing staff records without changing attendance data.
+        if DATABASE_URL:
+            staff_columns={row["column_name"] for row in con.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='staff'").fetchall()}
+            if "email" not in staff_columns:
+                con.execute("ALTER TABLE staff ADD COLUMN IF NOT EXISTS email TEXT")
+        else:
+            staff_columns={row["name"] for row in con.execute("PRAGMA table_info(staff)").fetchall()}
+            if "email" not in staff_columns:
+                con.execute("ALTER TABLE staff ADD COLUMN email TEXT")
         # Add login credentials to existing databases without changing attendance records.
         if DATABASE_URL:
             columns={row["column_name"] for row in con.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='staff'").fetchall()}
@@ -201,6 +210,31 @@ def distance_metres(lat1,lon1,lat2,lon2):
 
 def now():
     return datetime.now(TZ)
+
+def send_leave_decision_email(staff, leave_date, reason, decision):
+    host=os.environ.get('SMTP_HOST','').strip()
+    username=os.environ.get('SMTP_USERNAME','').strip()
+    password=os.environ.get('SMTP_PASSWORD','')
+    sender=os.environ.get('SMTP_FROM_EMAIL',username).strip()
+    recipient=(staff['email'] or '').strip()
+    if not all([host,username,password,sender,recipient]):
+        return False
+    msg=EmailMessage()
+    msg['Subject']=f"Leave Request {decision} - {leave_date}"
+    msg['From']=sender
+    msg['To']=recipient
+    msg.set_content(
+        f"Hello {staff['name']},\\n\\nYour leave request has been {decision.lower()}.\\n\\n"
+        f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
+        f"Leave Date: {leave_date}\\nReason: {reason}\\n\\n"
+        "Regards,\\nStaff QR Attendance Admin"
+    )
+    port=int(os.environ.get('SMTP_PORT','587'))
+    with smtplib.SMTP(host,port,timeout=20) as server:
+        server.starttls()
+        server.login(username,password)
+        server.send_message(msg)
+    return True
 
 def send_leave_request_email(staff, leave_date, reason):
     host=os.environ.get('SMTP_HOST','').strip()
@@ -418,13 +452,14 @@ def dashboard():
       <div><label>Full name</label><input name="name" required></div>
       <div><label>Department</label><input name="department" required></div>
       <div><label>Mobile (optional)</label><input name="phone"></div>
+      <div><label>Staff Email ID</label><input type="email" name="email" required placeholder="staff@example.com"></div>
       <div><label>Initial password</label><div style="display:flex;gap:6px;align-items:center"><input id="initial-staff-password" type="password" name="staff_password" minlength="8" required autocomplete="new-password" style="flex:1;min-width:0"><button type="button" class="btn-muted" title="Show or hide password" aria-label="Show or hide initial password" onclick="var f=document.getElementById('initial-staff-password');var show=f.type==='password';f.type=show?'text':'password';this.textContent=show?'🙈':'👁';">👁</button></div></div>
       <div style="align-self:end"><button>Register Staff</button></div>
     </form><p class="muted">Give each employee their own password privately. Do not use a shared password.</p></div>
     <div class="card"><h3>Manage Staff Details</h3>
       <p class="muted">Update staff name, MAP ID, department and mobile number. Delete staff safely to preserve previous attendance records.</p>
-      <div class="table-wrap"><table><tr><th>MAP ID</th><th>Name</th><th>Department</th><th>Mobile</th><th>Actions</th></tr>
-      {% for s in staff %}<tr><td>{{s.staff_code}}</td><td>{{s.name}}</td><td>{{s.department}}</td><td>{{s.phone or '—'}}</td><td class="inline">
+      <div class="table-wrap"><table><tr><th>MAP ID</th><th>Name</th><th>Department</th><th>Mobile</th><th>Email</th><th>Actions</th></tr>
+      {% for s in staff %}<tr><td>{{s.staff_code}}</td><td>{{s.name}}</td><td>{{s.department}}</td><td>{{s.phone or '—'}}</td><td>{{s.email or '—'}}</td><td class="inline">
         <a class="btn btn-muted" href="{{url_for('edit_staff',staff_id=s.id)}}">Edit</a>
         <form method="post" action="{{url_for('delete_staff',staff_id=s.id)}}" onsubmit="return confirm('Deactivate {{s.name}} ({{s.staff_code}})? They will no longer be able to log in. Previous attendance records will be retained.');">
           <button type="submit" class="btn-danger">Delete</button>
@@ -462,13 +497,14 @@ def add_staff():
     name=request.form.get("name","").strip()
     dept=request.form.get("department","").strip()
     phone=request.form.get("phone","").strip()
+    email=request.form.get("email","").strip().lower()
     staff_password=request.form.get("staff_password","")
-    if not all([code,name,dept,staff_password]) or len(staff_password)<8:
-        flash("Staff ID, name, department and a password of at least 8 characters are required."); return redirect(url_for("dashboard"))
+    if not all([code,name,dept,email,staff_password]) or len(staff_password)<8:
+        flash("Staff ID, name, department, email and a password of at least 8 characters are required."); return redirect(url_for("dashboard"))
     try:
         with connect() as con:
-            con.execute("INSERT INTO staff(staff_code,name,department,phone,qr_token,password_hash,created_at) VALUES(?,?,?,?,?,?,?)",
-              (code,name,dept,phone,secrets.token_urlsafe(32),generate_password_hash(staff_password),now().isoformat()))
+            con.execute("INSERT INTO staff(staff_code,name,department,phone,email,qr_token,password_hash,created_at) VALUES(?,?,?,?,?,?,?,?)",
+              (code,name,dept,phone,email,secrets.token_urlsafe(32),generate_password_hash(staff_password),now().isoformat()))
         flash("Staff registered with individual login credentials. All staff use the Common QR.")
     except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
         flash("That Staff ID already exists. Please use a unique ID.")
@@ -487,13 +523,14 @@ def edit_staff(staff_id):
         name=request.form.get("name","").strip()
         dept=request.form.get("department","").strip()
         phone=request.form.get("phone","").strip()
-        if not re.fullmatch(r"MAP[0-9]+",code) or not name or not dept:
+        email=request.form.get("email","").strip().lower()
+        if not re.fullmatch(r"MAP[0-9]+",code) or not name or not dept or (email and not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+",email)):
             flash("Enter a valid MAP ID (for example MAP3092), name and department.")
             return redirect(url_for("edit_staff",staff_id=staff_id))
         try:
             with connect() as con:
-                con.execute("UPDATE staff SET staff_code=?,name=?,department=?,phone=? WHERE id=? AND active=1",
-                            (code,name,dept,phone,staff_id))
+                con.execute("UPDATE staff SET staff_code=?,name=?,department=?,phone=?,email=? WHERE id=? AND active=1",
+                            (code,name,dept,phone,email,staff_id))
             flash("Staff details updated successfully.")
             return redirect(url_for("dashboard"))
         except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
@@ -505,6 +542,7 @@ def edit_staff(staff_id):
         <label for="staff-name">Full Name</label><input id="staff-name" name="name" value="{{staff.name}}" required>
         <label for="staff-department">Department</label><input id="staff-department" name="department" value="{{staff.department}}" required>
         <label for="staff-phone">Mobile Number</label><input id="staff-phone" name="phone" value="{{staff.phone or ''}}">
+        <label for="staff-email">Staff Email ID</label><input id="staff-email" type="email" name="email" value="{{staff.email or ''}}" placeholder="staff@example.com">
         <div class="inline"><button type="submit">Save Changes</button><a class="btn btn-muted" href="{{url_for('dashboard')}}">Cancel</a></div>
       </form>
     </div>"""
@@ -933,7 +971,7 @@ def review_leave_request(request_id):
     decision=request.form.get('decision','')
     if decision not in ('Approved','Rejected'): abort(400)
     with connect() as con:
-        row=con.execute("SELECT * FROM leave_requests WHERE id=? AND status='Pending'",(request_id,)).fetchone()
+        row=con.execute("SELECT lr.*,s.name,s.staff_code,s.department,s.email FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.id=? AND lr.status='Pending'",(request_id,)).fetchone()
         if not row: abort(404)
         if decision=='Approved':
             conflict=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(row['staff_id'],row['leave_date'])).fetchone()
@@ -942,7 +980,15 @@ def review_leave_request(request_id):
                 return redirect(url_for('dashboard'))
             con.execute('INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason',(row['staff_id'],row['leave_date'],row['reason']))
         con.execute('UPDATE leave_requests SET status=?,reviewed_at=?,reviewer=? WHERE id=?',(decision,now().isoformat(),ADMIN_USERNAME,request_id))
-    flash('Leave approved and marked on dashboard.' if decision=='Approved' else 'Leave request rejected.')
+    try:
+        sent=send_leave_decision_email(row,row['leave_date'],row['reason'],decision)
+        if sent:
+            flash('Leave decision saved. Email notification sent to staff.')
+        else:
+            flash('Leave decision saved, but staff email was not sent. Check staff email and SMTP settings.')
+    except Exception:
+        app.logger.exception('Leave decision email failed')
+        flash('Leave decision saved, but staff email could not be sent. Check SMTP settings.')
     return redirect(url_for('dashboard',date=row['leave_date']))
 
 @app.route("/week-off/mark",methods=["POST"])
