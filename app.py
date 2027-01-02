@@ -543,6 +543,10 @@ def dashboard():
         <form method="post" action="{{url_for('review_leave_request',request_id=lr.id)}}" class="inline"><button name="decision" value="Approved">Approve</button><button class="btn-danger" name="decision" value="Rejected">Reject</button></form>
       </td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No pending leave requests.</p>{% endif %}
     </div>
+    <div class="card"><h3>Leave Request History</h3>
+      {% if leave_history %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Status</th><th>Reviewed At</th></tr>
+      {% for lr in leave_history %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td><strong class="status {{'present' if lr.status=='Approved' else ('absent' if lr.status=='Rejected' else '')}}">{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No reviewed leave requests yet.</p>{% endif %}
+    </div>
     <div class="card"><h3>Staff password reset requests</h3>
       {% if reset_requests %}<div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Requested</th><th>Set New Password</th></tr>
       {% for rr in reset_requests %}<tr><td>{{rr.staff_code}}</td><td>{{rr.name}}</td><td>{{rr.requested_at}}</td><td><form method="post" action="{{url_for('approve_staff_reset',request_id=rr.id)}}" class="inline"><input type="password" name="new_password" minlength="8" placeholder="New password" required><button>Approve & Reset</button></form></td></tr>{% endfor %}
@@ -575,7 +579,8 @@ def dashboard():
     with connect() as con:
         reset_requests=con.execute("SELECT r.id,r.requested_at,s.staff_code,s.name FROM password_reset_requests r JOIN staff s ON s.id=r.staff_id WHERE r.status='Pending' ORDER BY r.requested_at").fetchall()
         leave_requests=con.execute("SELECT lr.id,lr.leave_date,COALESCE(lr.to_date,lr.leave_date) AS to_date,lr.reason,lr.requested_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.status='Pending' ORDER BY lr.requested_at").fetchall()
-    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests,leave_requests=leave_requests)
+        leave_history=con.execute("SELECT lr.id,lr.leave_date,COALESCE(lr.to_date,lr.leave_date) AS to_date,lr.reason,lr.status,lr.reviewed_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.status IN ('Approved','Rejected') ORDER BY lr.reviewed_at DESC LIMIT 100").fetchall()
+    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests,leave_requests=leave_requests,leave_history=leave_history)
 
 @app.route("/office-location",methods=["POST"])
 @admin_required
@@ -939,6 +944,7 @@ def employee_portal():
     with connect() as con:
         staff=con.execute("SELECT * FROM staff WHERE id=? AND active=1",(staff_id,)).fetchone()
         record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff_id,day)).fetchone()
+        my_leave_requests=con.execute("SELECT leave_date,COALESCE(to_date,leave_date) AS to_date,reason,status,requested_at,reviewed_at FROM leave_requests WHERE staff_id=? ORDER BY requested_at DESC LIMIT 10",(staff_id,)).fetchall()
     if not staff:
         session.clear()
         return redirect(url_for("employee_attendance"))
@@ -946,7 +952,9 @@ def employee_portal():
         return page("Select Duty Type","""
         <div class="card" style="max-width:520px">
           <h3>{{staff.name}} — {{staff.staff_code}}</h3>
-          <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>From Date</label><input type="date" name="from_date" min="{{today}}" required><label>To Date</label><input type="date" name="to_date" min="{{today}}" required><p class="muted" style="margin-top:-8px">Select the complete leave period. Total days will be calculated automatically.</p><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
+          <div class="card" style="text-align:left"><h3>My Leave Request Status</h3>{% if my_leave_requests %}<div class="table-wrap"><table><tr><th>Leave Period</th><th>Reason</th><th>Status</th><th>Reviewed</th></tr>{% for lr in my_leave_requests %}<tr><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td><strong>{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No leave requests submitted yet.</p>{% endif %}</div>
+      <div class="card" style="text-align:left"><h3>My Leave Request Status</h3>{% if my_leave_requests %}<div class="table-wrap"><table><tr><th>Leave Period</th><th>Reason</th><th>Status</th><th>Reviewed</th></tr>{% for lr in my_leave_requests %}<tr><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td><strong>{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No leave requests submitted yet.</p>{% endif %}</div>
+      <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>From Date</label><input type="date" name="from_date" min="{{today}}" required><label>To Date</label><input type="date" name="to_date" min="{{today}}" required><p class="muted" style="margin-top:-8px">Select the complete leave period. Total days will be calculated automatically.</p><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
           <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
           <p class="muted">Check-In se pehle apni duty select karein. Check-Out selected duty time complete hone ke baad hi enable hoga.</p>
           <form method="get" action="{{url_for('employee_location')}}">
@@ -959,7 +967,7 @@ def employee_portal():
             <button type="submit">Continue to Check-In</button>
           </form>
           <p><a href="{{url_for('employee_logout')}}">Logout</a></p>
-        </div>""",staff=staff,today=day)
+        </div>""",staff=staff,today=day,my_leave_requests=my_leave_requests)
     checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
     duty_type=record["duty_type"] if record["duty_type"] in ("Full Day","Half Day") else "Full Day"
     duty_hours=4.5 if duty_type=="Half Day" else 9
@@ -1005,7 +1013,7 @@ def employee_portal():
       <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
       <p><a class="btn-muted" href="{{url_for('employee_logout')}}">Logout</a></p>
     </div>
-    """,staff=staff,record=record,day=day,today=day,remaining=remaining,checkout_ready=checkout_ready,duty_type=duty_type)
+    """,staff=staff,record=record,day=day,today=day,remaining=remaining,checkout_ready=checkout_ready,duty_type=duty_type,my_leave_requests=my_leave_requests)
 
 
 @app.route("/attendance/logout")
