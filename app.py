@@ -49,6 +49,8 @@ small,.muted{color:var(--muted)}.msg{padding:13px 15px;background:#eaf2ff;border
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}.stat{font-size:28px;font-weight:800;color:var(--primary);letter-spacing:-.7px}
 .status{font-weight:700}.present{color:#15803d}.absent{color:#b91c1c}.leave{color:#b45309}
 .inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.inline input{width:auto;min-width:120px;margin:0}.leave-action-form{display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;white-space:nowrap;min-width:max-content}.leave-action-form button{width:auto;flex:0 0 auto;margin:0;padding:8px 12px}
+.hr-menu{display:flex;gap:8px;overflow-x:auto;padding:10px;margin:0 0 18px;background:#fff;border:1px solid var(--line);border-radius:14px;position:sticky;top:8px;z-index:20;box-shadow:0 8px 22px #1d31500d}.hr-menu a{flex:0 0 auto;padding:10px 14px;border-radius:9px;text-decoration:none;color:#34415a;font-size:14px;font-weight:700;white-space:nowrap}.hr-menu a.active{background:#3157d5;color:#fff}.hr-menu a:hover{background:#edf1ff}.hr-page-note{color:var(--muted);font-size:13px;margin:-6px 0 14px}
+@media(max-width:700px){.hr-menu{top:4px;margin-left:-2px;margin-right:-2px}.hr-menu a{padding:9px 12px;font-size:13px}}
 .staff-login-card{width:100%;max-width:470px;margin:20px auto;padding:32px}
 .auth-card{max-width:470px;margin:24px auto;padding:32px}.auth-heading{font-size:25px;font-weight:800;letter-spacing:-.7px;margin:0 0 7px}.auth-subtitle{color:var(--muted);font-size:14px;line-height:1.65;margin:0 0 25px}.auth-mark{width:48px;height:48px;border-radius:15px;background:linear-gradient(135deg,#3157d5,#6b87f0);color:white;display:grid;place-items:center;font-size:22px;font-weight:800;margin-bottom:20px;box-shadow:0 8px 18px #3157d52e}.auth-card form>button{width:100%;min-height:48px;margin-top:5px}.password-row{display:flex;gap:8px;align-items:center}.password-row input{flex:1;min-width:0}.password-row button{flex:0 0 48px;min-height:46px;padding:8px;margin:7px 0 17px}.auth-footer{margin:18px 0 0;text-align:center;font-size:14px}.auth-footer a{color:var(--primary);font-weight:700;text-decoration:none}.auth-note{background:#f5f7fc;border-radius:10px;padding:12px 14px;color:#64748b;font-size:12px;line-height:1.6;margin-top:20px}
 @media(max-width:700px){.wrap{margin:22px auto;padding:0 14px}.wrap>h2{font-size:22px}.table-wrap{overflow-x:auto}table{min-width:760px}th,td{padding:8px;font-size:13px}.staff-login-card,.auth-card{width:100%;max-width:none;margin:14px 0;padding:25px 20px}.staff-login-card input,.auth-card input{font-size:16px;min-width:0}.staff-login-card .inline,.auth-card .inline{width:100%;gap:8px}.staff-login-card .inline input,.auth-card .inline input{flex:1;width:1%;min-width:0}.staff-login-card form>button{width:100%;min-height:48px;font-size:16px}.staff-login-card .inline button{min-width:48px;min-height:46px}.staff-login-card p{line-height:1.6}header{padding:15px 18px}}
@@ -449,7 +451,19 @@ def dashboard():
     office_lat=get_setting("office_lat")
     office_lon=get_setting("office_lon")
     office_set=bool(office_lat and office_lon)
+    tab=request.args.get("tab","dashboard")
+    valid_tabs={"dashboard","attendance","leave","staff","reports","settings"}
+    if tab not in valid_tabs: tab="dashboard"
     body="""
+    <nav class="hr-menu" aria-label="HR dashboard menu">
+      <a href="{{url_for('dashboard',tab='dashboard',date=selected)}}" data-hr-tab="dashboard">Dashboard</a>
+      <a href="{{url_for('dashboard',tab='attendance',date=selected)}}" data-hr-tab="attendance">Attendance &amp; QR</a>
+      <a href="{{url_for('dashboard',tab='leave',date=selected)}}" data-hr-tab="leave">Leave Management</a>
+      <a href="{{url_for('dashboard',tab='staff',date=selected)}}" data-hr-tab="staff">Staff Management</a>
+      <a href="{{url_for('dashboard',tab='reports',date=selected)}}" data-hr-tab="reports">Reports</a>
+      <a href="{{url_for('dashboard',tab='settings',date=selected)}}" data-hr-tab="settings">Settings</a>
+    </nav>
+    <p class="hr-page-note">Select a menu to open that HR section.</p>
     <div class="card"><h3>Office Location (100-metre radius)</h3>
       <p class="muted">Set the office location once while physically at the office. Staff attendance is accepted only within 100 metres.</p>
       <p><strong>Configuration:</strong> {{'Set' if office_set else 'Not set'}}</p>
@@ -479,7 +493,7 @@ def dashboard():
       <div class="card">Total Active Staff<div class="stat">{{staff|length}}</div></div>
     </div>
     <div class="card"><h3>Daily Attendance</h3>
-      <form method="get" class="inline"><label for="date">Select date:</label><input id="date" type="date" name="date" value="{{selected}}" required><button>Show Attendance</button></form>
+      <form method="get" class="inline"><input type="hidden" name="tab" value="attendance"><label for="date">Select date:</label><input id="date" type="date" name="date" value="{{selected}}" required><button>Show Attendance</button></form>
       <p class="muted">A staff member is Present after check-in, Absent if no check-in is recorded, and On Leave if admin marks leave for that date.</p>
       <div class="card" style="margin:14px 0;padding:16px;background:#f8faff"><label for="attendance-search">Search Staff (Name / MAP ID / Mobile Number)</label><input id="attendance-search" type="search" style="max-width:520px;margin:7px 0 0" placeholder="Type staff name, MAP ID or mobile number..." oninput="filterDailyAttendance()" autocomplete="off"><p id="attendance-search-count" class="muted" style="margin:8px 0 0">Showing all staff</p></div>
       <div class="table-wrap"><table id="daily-attendance-table"><tr><th>Staff ID</th><th>Name</th><th>Mobile</th><th>Department</th><th>Check-in</th><th>Check-in Location</th><th>Check-out</th><th>Check-out Location</th><th>Status</th><th>Manual Status</th></tr>
@@ -576,12 +590,34 @@ def dashboard():
     <div class="card"><h3>Staff login setup</h3><p class="muted">Set or reset a password for existing employees. Passwords are stored as secure hashes, not readable text.</p><div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Set / Reset Password</th></tr>
       {% for s in staff %}<tr><td>{{s.staff_code}}</td><td>{{s.name}}</td><td><form method="post" action="{{url_for('set_staff_password',staff_id=s.id)}}" class="inline"><input type="password" name="staff_password" minlength="8" placeholder="New password" required autocomplete="new-password"><button>Save Password</button></form></td></tr>{% endfor %}
     </table></div></div>
+    <script>
+    (function(){
+      const tab=new URLSearchParams(window.location.search).get("tab")||"dashboard";
+      document.querySelectorAll("[data-hr-tab]").forEach(a=>a.classList.toggle("active",a.dataset.hrTab===tab));
+      document.querySelectorAll(".wrap > .card, .wrap > .grid").forEach(el=>{
+        let section="dashboard";
+        if(el.classList.contains("grid")) section="dashboard";
+        else {
+          const heading=(el.querySelector("h3")?.textContent||"").toLowerCase();
+          if(heading.includes("office location")) section="settings";
+          else if(heading.includes("daily attendance")||heading.includes("common staff qr")) section="attendance";
+          else if(heading.includes("leave")) section="leave";
+          else if(heading.includes("staff-wise")) section="reports";
+          else if(heading.includes("staff password")||heading.includes("register staff")||heading.includes("manage staff")||heading.includes("staff login")) section="staff";
+        }
+        el.hidden=section!==tab;
+      });
+      const note=document.querySelector(".hr-page-note");
+      const labels={dashboard:"Attendance overview and staff totals",attendance:"Daily check-in/check-out, manual status and common QR code",leave:"Review leave requests, approve or reject, and view history",staff:"Register staff, update details and manage login passwords",reports:"Download staff-wise attendance reports",settings:"Configure the office GPS location used for attendance"};
+      if(note)note.textContent=labels[tab]||labels.dashboard;
+    })();
+    </script>
     """
     with connect() as con:
         reset_requests=con.execute("SELECT r.id,r.requested_at,s.staff_code,s.name FROM password_reset_requests r JOIN staff s ON s.id=r.staff_id WHERE r.status='Pending' ORDER BY r.requested_at").fetchall()
         leave_requests=con.execute("SELECT lr.id,lr.leave_date,COALESCE(lr.to_date,lr.leave_date) AS to_date,lr.reason,lr.status,lr.requested_at,lr.reviewed_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id ORDER BY lr.requested_at DESC LIMIT 100").fetchall()
         leave_history=con.execute("SELECT lr.id,lr.leave_date,COALESCE(lr.to_date,lr.leave_date) AS to_date,lr.reason,lr.status,lr.reviewed_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.status IN ('Approved','Rejected') ORDER BY lr.reviewed_at DESC LIMIT 100").fetchall()
-    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests,leave_requests=leave_requests,leave_history=leave_history)
+    return page("HR Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests,leave_requests=leave_requests,leave_history=leave_history)
 
 @app.route("/office-location",methods=["POST"])
 @admin_required
