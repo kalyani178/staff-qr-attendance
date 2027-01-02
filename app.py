@@ -147,6 +147,17 @@ def init_db():
             attendance_columns={row["name"] for row in con.execute("PRAGMA table_info(attendance)").fetchall()}
             if "duty_type" not in attendance_columns:
                 con.execute("ALTER TABLE attendance ADD COLUMN duty_type TEXT NOT NULL DEFAULT 'Full Day'")
+        # Add date-range support to existing leave requests without changing old records.
+        if DATABASE_URL:
+            lr_columns={row["column_name"] for row in con.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='leave_requests'").fetchall()}
+            if "to_date" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS to_date TEXT")
+                con.execute("UPDATE leave_requests SET to_date=leave_date WHERE to_date IS NULL")
+        else:
+            lr_columns={row["name"] for row in con.execute("PRAGMA table_info(leave_requests)").fetchall()}
+            if "to_date" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN to_date TEXT")
+                con.execute("UPDATE leave_requests SET to_date=leave_date WHERE to_date IS NULL")
         # Initialize the office location from the coordinates provided by the admin.
         # INSERT OR IGNORE preserves any office location already configured in this database.
         con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('office_lat','18.423698')")
@@ -527,8 +538,8 @@ def dashboard():
     </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
     <div class="card"><h3>Staff Leave Requests</h3>
-      {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Date</th><th>Reason</th><th>Requested</th><th>Action</th></tr>
-      {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td><td>
+      {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Requested</th><th>Action</th></tr>
+      {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td><td>
         <form method="post" action="{{url_for('review_leave_request',request_id=lr.id)}}" class="inline"><button name="decision" value="Approved">Approve</button><button class="btn-danger" name="decision" value="Rejected">Reject</button></form>
       </td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No pending leave requests.</p>{% endif %}
     </div>
@@ -935,7 +946,7 @@ def employee_portal():
         return page("Select Duty Type","""
         <div class="card" style="max-width:520px">
           <h3>{{staff.name}} — {{staff.staff_code}}</h3>
-          <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
+          <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>From Date</label><input type="date" name="from_date" min="{{today}}" required><label>To Date</label><input type="date" name="to_date" min="{{today}}" required><p class="muted" style="margin-top:-8px">Select the complete leave period. Total days will be calculated automatically.</p><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
           <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
           <p class="muted">Check-In se pehle apni duty select karein. Check-Out selected duty time complete hone ke baad hi enable hoga.</p>
           <form method="get" action="{{url_for('employee_location')}}">
@@ -1005,44 +1016,47 @@ def employee_logout():
 @app.route('/staff/leave-request',methods=['POST'])
 def staff_leave_request():
     staff_id=session.get('staff_id')
-    if not staff_id:
-        return redirect(url_for('employee_attendance'))
-    leave_date=request.form.get('leave_date','').strip()
+    if not staff_id: return redirect(url_for('employee_attendance'))
+    from_value=request.form.get('from_date','').strip()
+    to_value=request.form.get('to_date','').strip()
     reason=request.form.get('reason','').strip()
-    def back(message):
-        return redirect(url_for('employee_portal',leave_status=message))
+    def back(message): return redirect(url_for('employee_portal',leave_status=message))
     try:
-        parsed=date.fromisoformat(leave_date)
-        if parsed.isoformat()!=leave_date or parsed<now().date():
-            return back('Please select today or a future leave date.')
+        from_date=date.fromisoformat(from_value); to_date=date.fromisoformat(to_value)
+        if from_date.isoformat()!=from_value or to_date.isoformat()!=to_value or from_date<now().date() or to_date<from_date:
+            return back('Please select a valid From Date and To Date. To Date must be same as or after From Date.')
     except (TypeError,ValueError):
-        return back('Please select a valid leave date.')
-    if not reason:
-        return back('Please enter the leave reason.')
+        return back('Please select valid From Date and To Date.')
+    if not reason: return back('Please enter the leave reason.')
+    leave_days=(to_date-from_date).days+1
     try:
         with connect() as con:
             staff=con.execute('SELECT * FROM staff WHERE id=? AND active=1',(staff_id,)).fetchone()
             if not staff:
-                session.clear()
-                return redirect(url_for('employee_attendance'))
-            existing=con.execute("SELECT id FROM leave_requests WHERE staff_id=? AND leave_date=? AND status='Pending'",(staff_id,leave_date)).fetchone()
-            already=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,leave_date)).fetchone()
-            weekoff=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(staff_id,leave_date)).fetchone()
-            if existing or already or weekoff:
-                return back('A leave request or attendance status already exists for this date.')
-            con.execute("INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)",(staff_id,leave_date,reason,now().isoformat()))
+                session.clear(); return redirect(url_for('employee_attendance'))
+            day=from_date
+            while day<=to_date:
+                d=day.isoformat()
+                pending=con.execute("SELECT id FROM leave_requests WHERE staff_id=? AND status='Pending' AND leave_date<=? AND COALESCE(to_date,leave_date)>=?",(staff_id,d,d)).fetchone()
+                already=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,d)).fetchone()
+                weekoff=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(staff_id,d)).fetchone()
+                attendance=con.execute('SELECT id FROM attendance WHERE staff_id=? AND attendance_date=?',(staff_id,d)).fetchone()
+                if pending or already or weekoff or attendance:
+                    return back(f'Leave dates conflict with an existing request, leave, week off or attendance on {d}. Please choose another date range.')
+                day+=timedelta(days=1)
+            con.execute("INSERT INTO leave_requests(staff_id,leave_date,to_date,reason,status,requested_at) VALUES(?,?,?,?,'Pending',?)",(staff_id,from_value,to_value,reason,now().isoformat()))
     except Exception:
         app.logger.exception('Leave request could not be saved')
         return back('Leave request could not be saved. Please try again or contact admin.')
+    period=f"{from_value} to {to_value} ({leave_days} day(s))"
     try:
-        sent=send_leave_request_email(staff,leave_date,reason)
-        if sent:
-            return back('Leave request submitted successfully and is pending approval. Approval email sent to kalyani@mapservices.in.')
+        sent=send_leave_request_email(staff,period,reason)
+        if sent: return back(f'Leave request for {leave_days} day(s) submitted successfully and is pending approval. Approval email sent to kalyani@mapservices.in.')
         return back('Leave request saved successfully and is pending approval, but email settings are incomplete. Please contact admin.')
     except Exception as exc:
         app.logger.exception('Leave request email failed')
         return back(f'Leave request saved successfully, but email failed: {type(exc).__name__}. Admin should check Render Logs and Gmail API settings.')
-    
+
 @app.route('/staff/week-off',methods=['POST'])
 def staff_add_week_off():
     staff_id=session.get('staff_id')
@@ -1072,19 +1086,29 @@ def review_leave_request(request_id):
     with connect() as con:
         row=con.execute("SELECT lr.*,s.name,s.staff_code,s.department,s.email FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.id=? AND lr.status='Pending'",(request_id,)).fetchone()
         if not row: abort(404)
+        start_date=date.fromisoformat(row['leave_date'])
+        end_date=date.fromisoformat(row.get('to_date') or row['leave_date'])
         if decision=='Approved':
-            conflict=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(row['staff_id'],row['leave_date'])).fetchone()
-            if conflict:
-                flash('Cannot approve: this date is already marked as Week Off.')
-                return redirect(url_for('dashboard'))
-            con.execute('INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason',(row['staff_id'],row['leave_date'],row['reason']))
+            day=start_date
+            while day<=end_date:
+                d=day.isoformat()
+                conflict=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(row['staff_id'],d)).fetchone()
+                attendance=con.execute('SELECT id FROM attendance WHERE staff_id=? AND attendance_date=?',(row['staff_id'],d)).fetchone()
+                if conflict or attendance:
+                    flash(f'Cannot approve: {d} already has a Week Off or attendance record. Resolve the conflict first.')
+                    return redirect(url_for('dashboard'))
+                day+=timedelta(days=1)
+            day=start_date
+            while day<=end_date:
+                con.execute('INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason',(row['staff_id'],day.isoformat(),row['reason']))
+                day+=timedelta(days=1)
         con.execute('UPDATE leave_requests SET status=?,reviewed_at=?,reviewer=? WHERE id=?',(decision,now().isoformat(),ADMIN_USERNAME,request_id))
+    days=(end_date-start_date).days+1
+    period=f"{start_date.isoformat()} to {end_date.isoformat()} ({days} day(s))"
     try:
-        sent=send_leave_decision_email(row,row['leave_date'],row['reason'],decision)
-        if sent:
-            flash('Leave decision saved. Email notification sent to staff.')
-        else:
-            flash('Leave decision saved, but staff email was not sent. Check staff email and Gmail API settings.')
+        sent=send_leave_decision_email(row,period,row['reason'],decision)
+        if sent: flash(f'Leave request {decision.lower()} for {days} day(s). Email notification sent to staff.')
+        else: flash('Leave decision saved, but staff email was not sent. Check staff email and Gmail API settings.')
     except Exception:
         app.logger.exception('Leave decision email failed')
         flash('Leave decision saved, but staff email could not be sent. Check Gmail API settings.')
