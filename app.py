@@ -537,11 +537,12 @@ def dashboard():
       </form>
     </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
-    <div class="card"><h3>Staff Leave Requests</h3>
-      {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Requested</th><th>Action</th></tr>
-      {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td><td>
-        <form method="post" action="{{url_for('review_leave_request',request_id=lr.id)}}" class="inline"><button name="decision" value="Approved">Approve</button><button class="btn-danger" name="decision" value="Rejected">Reject</button></form>
-      </td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No pending leave requests.</p>{% endif %}
+    <div class="card"><h3>Staff Leave Requests — All Status</h3>
+      {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Requested</th><th>Status</th><th>Reviewed At</th><th>Action</th></tr>
+      {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td>
+        <td><strong class="status {{'present' if lr.status=='Approved' else ('absent' if lr.status=='Rejected' else '')}}">{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td><td>
+        {% if lr.status == 'Pending' %}<form method="post" action="{{url_for('review_leave_request',request_id=lr.id)}}" class="inline"><button name="decision" value="Approved">Approve</button><button class="btn-danger" name="decision" value="Rejected">Reject</button></form>{% else %}—{% endif %}
+      </td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No leave requests found.</p>{% endif %}
     </div>
     <div class="card"><h3>Leave Request History</h3>
       {% if leave_history %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Status</th><th>Reviewed At</th></tr>
@@ -578,7 +579,7 @@ def dashboard():
     """
     with connect() as con:
         reset_requests=con.execute("SELECT r.id,r.requested_at,s.staff_code,s.name FROM password_reset_requests r JOIN staff s ON s.id=r.staff_id WHERE r.status='Pending' ORDER BY r.requested_at").fetchall()
-        leave_requests=con.execute("SELECT lr.id,lr.leave_date,COALESCE(lr.to_date,lr.leave_date) AS to_date,lr.reason,lr.requested_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.status='Pending' ORDER BY lr.requested_at").fetchall()
+        leave_requests=con.execute("SELECT lr.id,lr.leave_date,COALESCE(lr.to_date,lr.leave_date) AS to_date,lr.reason,lr.status,lr.requested_at,lr.reviewed_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id ORDER BY lr.requested_at DESC LIMIT 100").fetchall()
         leave_history=con.execute("SELECT lr.id,lr.leave_date,COALESCE(lr.to_date,lr.leave_date) AS to_date,lr.reason,lr.status,lr.reviewed_at,s.staff_code,s.name FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id WHERE lr.status IN ('Approved','Rejected') ORDER BY lr.reviewed_at DESC LIMIT 100").fetchall()
     return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests,leave_requests=leave_requests,leave_history=leave_history)
 
