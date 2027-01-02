@@ -1206,52 +1206,53 @@ def sync_leave_email_replies():
           FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id
           WHERE lr.status='Pending' AND lr.gmail_thread_id IS NOT NULL""").fetchall()
     for row in pending:
-        thread=gmail_api_request(
-            "https://gmail.googleapis.com/gmail/v1/users/me/threads/"+urllib.parse.quote(str(row["gmail_thread_id"]),safe="")+"?format=full",
-            headers=headers,method="GET")
-        messages=thread.get("messages",[])
-        messages.sort(key=lambda m:int(m.get("internalDate","0")))
-        decision=None
-        hr_email=os.environ.get("GMAIL_FROM_EMAIL","kalyani@mapservices.in").strip().lower()
-        for msg in messages[1:]:
-            msg_headers={h.get("name","").lower():h.get("value","") for h in (msg.get("payload") or {}).get("headers",[])}
-            if hr_email not in msg_headers.get("from","").lower():
+        with connect() as con:
+            thread=gmail_api_request(
+                "https://gmail.googleapis.com/gmail/v1/users/me/threads/"+urllib.parse.quote(str(row["gmail_thread_id"]),safe="")+"?format=full",
+                headers=headers,method="GET")
+            messages=thread.get("messages",[])
+            messages.sort(key=lambda m:int(m.get("internalDate","0")))
+            decision=None
+            hr_email=os.environ.get("GMAIL_FROM_EMAIL","kalyani@mapservices.in").strip().lower()
+            for msg in messages[1:]:
+                msg_headers={h.get("name","").lower():h.get("value","") for h in (msg.get("payload") or {}).get("headers",[])}
+                if hr_email not in msg_headers.get("from","").lower():
+                    continue
+                text_body=gmail_decode_message_part(msg.get("payload") or {})
+                first=next((line.strip().upper() for line in text_body.splitlines() if line.strip()),"")
+                if first in ("APPROVED","REJECTED"):
+                    decision="Approved" if first=="APPROVED" else "Rejected"
+            if not decision:
                 continue
-            text_body=gmail_decode_message_part(msg.get("payload") or {})
-            first=next((line.strip().upper() for line in text_body.splitlines() if line.strip()),"")
-            if first in ("APPROVED","REJECTED"):
-                decision="Approved" if first=="APPROVED" else "Rejected"
-        if not decision:
-            continue
-        start_date=date.fromisoformat(row["leave_date"])
-        end_date=date.fromisoformat(row["to_date"] or row["leave_date"])
-        if decision=="Approved":
-            day=start_date
-            conflict_date=None
-            while day<=end_date:
-                d=day.isoformat()
-                conflict=con.execute("SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?",(row["staff_id"],d)).fetchone()
-                attendance=con.execute("SELECT id FROM attendance WHERE staff_id=? AND attendance_date=?",(row["staff_id"],d)).fetchone()
-                if conflict or attendance:
-                    conflict_date=d
-                    break
-                day+=timedelta(days=1)
-            if conflict_date:
-                app.logger.warning("Email approval for request %s skipped: date conflict %s",row["id"],conflict_date)
-                continue
-            day=start_date
-            while day<=end_date:
-                con.execute("INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason",(row["staff_id"],day.isoformat(),row["reason"]))
-                day+=timedelta(days=1)
-        con.execute("UPDATE leave_requests SET status=?,reviewed_at=?,reviewer=? WHERE id=? AND status='Pending'",
-                    (decision,now().isoformat(),"Email Reply - HR",row["id"]))
-        days=(end_date-start_date).days+1
-        period=f"{start_date.isoformat()} to {end_date.isoformat()} ({days} day(s))"
-        try:
-            send_leave_decision_email(row,period,row["reason"],decision)
-        except Exception:
-            app.logger.exception("Staff decision email failed for request %s",row["id"])
-        processed+=1
+            start_date=date.fromisoformat(row["leave_date"])
+            end_date=date.fromisoformat(row["to_date"] or row["leave_date"])
+            if decision=="Approved":
+                day=start_date
+                conflict_date=None
+                while day<=end_date:
+                    d=day.isoformat()
+                    conflict=con.execute("SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?",(row["staff_id"],d)).fetchone()
+                    attendance=con.execute("SELECT id FROM attendance WHERE staff_id=? AND attendance_date=?",(row["staff_id"],d)).fetchone()
+                    if conflict or attendance:
+                        conflict_date=d
+                        break
+                    day+=timedelta(days=1)
+                if conflict_date:
+                    app.logger.warning("Email approval for request %s skipped: date conflict %s",row["id"],conflict_date)
+                    continue
+                day=start_date
+                while day<=end_date:
+                    con.execute("INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason",(row["staff_id"],day.isoformat(),row["reason"]))
+                    day+=timedelta(days=1)
+            con.execute("UPDATE leave_requests SET status=?,reviewed_at=?,reviewer=? WHERE id=? AND status='Pending'",
+                        (decision,now().isoformat(),"Email Reply - HR",row["id"]))
+            days=(end_date-start_date).days+1
+            period=f"{start_date.isoformat()} to {end_date.isoformat()} ({days} day(s))"
+            try:
+                send_leave_decision_email(row,period,row["reason"],decision)
+            except Exception:
+                app.logger.exception("Staff decision email failed for request %s",row["id"])
+            processed+=1
     return processed
 
 @app.route("/admin/sync-leave-replies",methods=["POST"])
