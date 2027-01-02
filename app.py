@@ -274,6 +274,7 @@ def page(title,body,**ctx):
     <header><strong>Staff QR Attendance</strong><nav>
     {% if session.get('admin') %}<a href="{{url_for('dashboard')}}">Dashboard</a><a href="{{url_for('logout')}}">Logout</a>{% endif %}
     </nav></header><main class="wrap"><h2>{{title}}</h2>
+    {% if request.args.get('leave_status') %}<div class="msg" role="status">{{request.args.get('leave_status')}}</div>{% endif %}
     {% with messages=get_flashed_messages() %}{% for m in messages %}<div class="msg">{{m}}</div>{% endfor %}{% endwith %}
     """+body+"</main>",**ctx)
 
@@ -915,44 +916,44 @@ def employee_logout():
 @app.route('/staff/leave-request',methods=['POST'])
 def staff_leave_request():
     staff_id=session.get('staff_id')
-    if not staff_id: return redirect(url_for('employee_attendance'))
+    if not staff_id:
+        return redirect(url_for('employee_attendance'))
     leave_date=request.form.get('leave_date','').strip()
     reason=request.form.get('reason','').strip()
+    def back(message):
+        return redirect(url_for('employee_portal',leave_status=message))
     try:
         parsed=date.fromisoformat(leave_date)
-        if parsed.isoformat()!=leave_date or parsed<now().date(): raise ValueError()
+        if parsed.isoformat()!=leave_date or parsed<now().date():
+            return back('Please select today or a future leave date.')
     except (TypeError,ValueError):
-        flash('Please select today or a future leave date.')
-        return redirect(url_for('employee_portal'))
+        return back('Please select a valid leave date.')
     if not reason:
-        flash('Please enter the leave reason.')
-        return redirect(url_for('employee_portal'))
+        return back('Please enter the leave reason.')
     try:
         with connect() as con:
             staff=con.execute('SELECT * FROM staff WHERE id=? AND active=1',(staff_id,)).fetchone()
             if not staff:
                 session.clear()
-                flash('Staff login expired. Please log in again.')
                 return redirect(url_for('employee_attendance'))
             existing=con.execute("SELECT id FROM leave_requests WHERE staff_id=? AND leave_date=? AND status='Pending'",(staff_id,leave_date)).fetchone()
             already=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,leave_date)).fetchone()
             weekoff=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(staff_id,leave_date)).fetchone()
             if existing or already or weekoff:
-                flash('A leave request or attendance status already exists for this date.')
-                return redirect(url_for('employee_portal'))
+                return back('A leave request or attendance status already exists for this date.')
             con.execute("INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)",(staff_id,leave_date,reason,now().isoformat()))
     except Exception:
         app.logger.exception('Leave request could not be saved')
-        flash('Leave request could not be saved. Please try again or contact admin.')
-        return redirect(url_for('employee_portal'))
+        return back('Leave request could not be saved. Please try again or contact admin.')
     try:
         sent=send_leave_request_email(staff,leave_date,reason)
-        flash('Leave request submitted successfully and is pending approval. Email sent to kalyani@mapservices.in.' if sent else 'Leave request submitted successfully and is pending approval, but email could not be sent. Please check SMTP settings.')
-    except Exception:
+        if sent:
+            return back('Leave request submitted successfully and is pending approval. Approval email sent to kalyani@mapservices.in.')
+        return back('Leave request saved successfully and is pending approval, but email settings are incomplete. Please contact admin.')
+    except Exception as exc:
         app.logger.exception('Leave request email failed')
-        flash('Leave request saved, but email could not be sent. Please inform admin to check SMTP settings.')
-    return redirect(url_for('employee_portal'))
-
+        return back(f'Leave request saved successfully, but email failed: {type(exc).__name__}. Admin should check Render Logs and SMTP settings.')
+    
 @app.route('/staff/week-off',methods=['POST'])
 def staff_add_week_off():
     staff_id=session.get('staff_id')
