@@ -102,11 +102,11 @@ def init_db():
           week_off_date TEXT NOT NULL, reason TEXT DEFAULT '',
           UNIQUE(staff_id,week_off_date),
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
-        con.execute(f\"\"\"CREATE TABLE IF NOT EXISTS leave_requests(
+        con.execute(f"""CREATE TABLE IF NOT EXISTS leave_requests(
           id {id_col}, staff_id {staff_id_col} NOT NULL, leave_date TEXT NOT NULL,
           reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
           requested_at TEXT NOT NULL, reviewed_at TEXT, reviewer TEXT,
-          FOREIGN KEY(staff_id) REFERENCES staff(id))\"\"\")
+          FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS password_reset_requests(
