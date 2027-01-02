@@ -168,6 +168,19 @@ def init_db():
             if "to_date" not in lr_columns:
                 con.execute("ALTER TABLE leave_requests ADD COLUMN to_date TEXT")
                 con.execute("UPDATE leave_requests SET to_date=leave_date WHERE to_date IS NULL")
+        # Secure one-time HR calendar approval link fields.
+        if DATABASE_URL:
+            lr_columns={row["column_name"] for row in con.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='leave_requests'").fetchall()}
+            if "approval_token" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN approval_token TEXT")
+            if "approval_token_used_at" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN approval_token_used_at TEXT")
+        else:
+            lr_columns={row["name"] for row in con.execute("PRAGMA table_info(leave_requests)").fetchall()}
+            if "approval_token" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN approval_token TEXT")
+            if "approval_token_used_at" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN approval_token_used_at TEXT")
         # Initialize the office location from the coordinates provided by the admin.
         # INSERT OR IGNORE preserves any office location already configured in this database.
         con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('office_lat','18.423698')")
@@ -322,11 +335,23 @@ def send_leave_decision_email(staff, leave_date, reason, decision):
     return send_gmail_api_email(recipient,f"Leave Request {decision} - {leave_date}",body,html_body)
 
 def send_leave_request_email(staff, leave_date, reason, request_id):
+    approval_token=secrets.token_urlsafe(40)
+    with connect() as con:
+        con.execute("UPDATE leave_requests SET approval_token=?,approval_token_used_at=NULL WHERE id=? AND status='Pending'",(approval_token,request_id))
+    base=PUBLIC_BASE_URL or request.url_root.rstrip("/")
+    approval_url=base+url_for("hr_leave_calendar_approval",token=approval_token)
     body=(f"Leave Request ID: {request_id}\\n\\nA staff leave request from {staff['name']} requires your review.\\n\\n"
           f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
           f"Department: {staff['department']}\\nLeave Date: {leave_date}\\n"
-          f"Reason: {reason}\\n\\nReply to this same email. For full approval, write APPROVED on the first line. For partial approval, write APPROVED on the first line, then APPROVED FROM: DD-MM-YYYY and APPROVED TO: DD-MM-YYYY. For rejection, write REJECTED on the first line.")
-    html_body=leave_email_html("Leave Request Received",f"Request ID: {request_id}. Reply APPROVED or REJECTED on the first line. For partial approval, also include APPROVED FROM: DD-MM-YYYY and APPROVED TO: DD-MM-YYYY.",staff,leave_date,reason,"Pending")
+          f"Reason: {reason}\\n\\nSelect Approved Leave Dates: {approval_url}\\n"
+          "Open the secure link, choose the exact From and To dates in the calendar, and submit approval. "
+          "Only the selected dates will be marked as Leave in attendance. The link can be used once. "
+          "Alternatively, reply APPROVED or REJECTED on the first line.")
+    html_body=leave_email_html("Leave Request Received",f"Request ID: {request_id}. Please select the exact dates you approve using the secure calendar below. Only those dates will be marked as Leave in attendance.",staff,leave_date,reason,"Pending")
+    action_html=(f'<div style="margin:28px 0;padding:20px;background:#f3f6ff;border-radius:12px;text-align:center">'
+        f'<a href="{html_escape(approval_url, quote=True)}" style="display:inline-block;background:#3157d5;color:#ffffff;text-decoration:none;padding:14px 22px;border-radius:9px;font-weight:bold">Select Approved Leave Dates</a>'
+        f'<p style="font-size:12px;color:#64748b;margin:12px 0 0">Choose the approved From and To dates. Only those selected days will be marked as Leave.</p></div>')
+    html_body=html_body.replace("</td></tr></table></td></tr></table></body>",action_html+"</td></tr></table></td></tr></table></body>")
     result=send_gmail_api_email("kalyani@mapservices.in",
         f"Leave Approval Required - Request #{request_id} - {staff['name']} ({staff['staff_code']})",body,html_body)
     if result and result.get("threadId"):
@@ -1158,6 +1183,94 @@ def staff_leave_request():
     except Exception as exc:
         app.logger.exception('Leave request email failed')
         return back(f'Leave request saved successfully, but email failed: {type(exc).__name__}. Admin should check Render Logs and Gmail API settings.')
+
+@app.route("/hr/leave-approval/<token>",methods=["GET","POST"])
+def hr_leave_calendar_approval(token):
+    with connect() as con:
+        row=con.execute("""SELECT lr.*,s.name,s.staff_code,s.department,s.email
+          FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id
+          WHERE lr.approval_token=? AND lr.status='Pending' AND lr.approval_token_used_at IS NULL""",(token,)).fetchone()
+    if not row:
+        return page("Leave Approval Link Unavailable","<div class='card'><h3>This approval link is invalid, already used, or the request has already been processed.</h3><p>Please contact the administrator if you need assistance.</p></div>"),404
+    requested_start=date.fromisoformat(row["leave_date"])
+    requested_end=date.fromisoformat(row["to_date"] or row["leave_date"])
+    if request.method=="POST":
+        try:
+            approved_start=date.fromisoformat(request.form.get("approved_from",""))
+            approved_end=date.fromisoformat(request.form.get("approved_to",""))
+            if approved_start.isoformat()!=request.form.get("approved_from") or approved_end.isoformat()!=request.form.get("approved_to"):
+                raise ValueError()
+            if approved_start>approved_end or approved_start<requested_start or approved_end>requested_end:
+                raise ValueError()
+        except (TypeError,ValueError):
+            flash("Please select a valid date range within the staff requested dates.")
+            return redirect(url_for("hr_leave_calendar_approval",token=token))
+        with connect() as con:
+            current=con.execute("""SELECT lr.*,s.name,s.staff_code,s.department,s.email
+              FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id
+              WHERE lr.approval_token=? AND lr.status='Pending' AND lr.approval_token_used_at IS NULL""",(token,)).fetchone()
+            if not current:
+                abort(409,"This approval link has already been used.")
+            day=approved_start
+            while day<=approved_end:
+                d=day.isoformat()
+                weekoff=con.execute("SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?",(current["staff_id"],d)).fetchone()
+                attendance=con.execute("SELECT id FROM attendance WHERE staff_id=? AND attendance_date=?",(current["staff_id"],d)).fetchone()
+                if weekoff or attendance:
+                    flash(f"Cannot approve: {d} already has a Week Off or attendance record. No leave dates were changed.")
+                    return redirect(url_for("hr_leave_calendar_approval",token=token))
+                day+=timedelta(days=1)
+            day=approved_start
+            while day<=approved_end:
+                con.execute("INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason",(current["staff_id"],day.isoformat(),current["reason"]))
+                day+=timedelta(days=1)
+            con.execute("""UPDATE leave_requests SET status='Approved',reviewed_at=?,reviewer=?,approval_token_used_at=?
+              WHERE id=? AND status='Pending' AND approval_token_used_at IS NULL""",
+              (now().isoformat(),"HR Calendar Approval",now().isoformat(),current["id"]))
+        days=(approved_end-approved_start).days+1
+        period=f"{approved_start.strftime('%d-%m-%Y')} to {approved_end.strftime('%d-%m-%Y')} ({days} day(s))"
+        try:
+            sent=send_leave_decision_email(dict(current),period,current["reason"],"Approved")
+            notice="Approved successfully. The selected dates are now marked as Leave in attendance."
+            if not sent:
+                notice+=" Staff email notification could not be sent; please check staff email and Gmail settings."
+        except Exception:
+            app.logger.exception("HR calendar leave approval notification failed")
+            notice="Approved successfully and attendance updated, but the staff email notification failed."
+        return page("Leave Approved",f"<div class='card'><h3>{html_escape(notice)}</h3><p>Approved dates: <strong>{html_escape(period)}</strong></p><p>Only these {days} selected day(s) have been marked as Leave.</p></div>")
+    return page("Select Approved Leave Dates","""
+      <div class="card" style="max-width:650px">
+        <h3>Staff Leave Request</h3>
+        <p><strong>Staff:</strong> {{row.name}} ({{row.staff_code}})</p>
+        <p><strong>Department:</strong> {{row.department}}</p>
+        <p><strong>Requested dates:</strong> {{requested_start.strftime('%d-%m-%Y')}} to {{requested_end.strftime('%d-%m-%Y')}}</p>
+        <p><strong>Reason:</strong> {{row.reason}}</p>
+        <div class="msg">Select the exact dates you are approving. Only these selected dates will be marked as Leave in attendance.</div>
+        <form method="post" id="hr-approval-form">
+          <label for="approved-from">Approved From Date</label>
+          <input id="approved-from" type="date" name="approved_from" min="{{requested_start.isoformat()}}" max="{{requested_end.isoformat()}}" value="{{requested_start.isoformat()}}" required>
+          <label for="approved-to">Approved To Date</label>
+          <input id="approved-to" type="date" name="approved_to" min="{{requested_start.isoformat()}}" max="{{requested_end.isoformat()}}" value="{{requested_end.isoformat()}}" required>
+          <p id="approval-date-error" class="muted" aria-live="polite"></p>
+          <button type="submit">Approve Selected Leave Dates</button>
+        </form>
+      </div>
+      <script>
+      const fromInput=document.getElementById('approved-from');
+      const toInput=document.getElementById('approved-to');
+      const errorBox=document.getElementById('approval-date-error');
+      fromInput.addEventListener('change',()=>{toInput.min=fromInput.value;if(toInput.value<fromInput.value)toInput.value=fromInput.value;});
+      document.getElementById('hr-approval-form').addEventListener('submit',e=>{
+        if(!fromInput.value||!toInput.value||fromInput.value>toInput.value){
+          e.preventDefault();errorBox.textContent='Please select a valid approved date range.';return;
+        }
+        if(fromInput.value<fromInput.min||toInput.value>toInput.max){
+          e.preventDefault();errorBox.textContent='Approved dates must be within the staff requested dates.';
+        }
+      });
+      </script>
+    """,row=row,requested_start=requested_start,requested_end=requested_end)
+
 
 @app.route('/staff/week-off',methods=['POST'])
 def staff_add_week_off():
