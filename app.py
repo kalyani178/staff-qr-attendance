@@ -978,6 +978,13 @@ def employee_portal():
     <div class="card" style="max-width:560px;text-align:center">
       <h3>{{staff.name}} — {{staff.staff_code}}</h3>
       <p class="muted">{{staff.department}} · {{day}} · India time</p>
+      <div class="card" style="text-align:left"><h3>My Leave Request Status</h3>
+        {% if my_leave_requests %}<div class="table-wrap"><table><tr><th>Leave Period</th><th>Reason</th><th>Status</th><th>Reviewed</th></tr>
+        {% for lr in my_leave_requests %}<tr><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td>
+        <td><strong class="status {{'present' if lr.status=='Approved' else ('absent' if lr.status=='Rejected' else '')}}">{{lr.status}}</strong></td>
+        <td>{{lr.reviewed_at or '—'}}</td></tr>{% endfor %}</table></div>
+        {% else %}<p class="muted">No leave requests submitted yet.</p>{% endif %}
+      </div>
       <div class="grid">
         <div class="card"><small>Check-In Time</small><div class="stat">{{record.check_in}}</div></div>
         <div class="card"><small>Duty Type / Required Duty</small><div class="stat">{{duty_type}}</div><strong>{{'04:30:00' if duty_type=='Half Day' else '09:00:00'}}</strong></div>
