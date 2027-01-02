@@ -1,5 +1,6 @@
 import os, io, csv, sqlite3, secrets, math, re, json, base64, urllib.request, urllib.error, urllib.parse
 from email.message import EmailMessage
+from html import escape as html_escape
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 from functools import wraps
@@ -228,7 +229,33 @@ def gmail_api_request(url, data, headers=None):
         detail=exc.read().decode("utf-8","replace")[:1000]
         raise RuntimeError(f"Gmail API returned HTTP {exc.code}: {detail}") from exc
 
-def send_gmail_api_email(recipient, subject, body):
+def leave_email_html(title, intro, staff, leave_date, reason, status_label="Pending"):
+    name=html_escape(str(staff["name"] or ""))
+    staff_code=html_escape(str(staff["staff_code"] or ""))
+    department=html_escape(str(staff.get("department") or ""))
+    email=html_escape(str(staff.get("email") or ""))
+    safe_date=html_escape(str(leave_date or ""))
+    safe_reason=html_escape(str(reason or "")).replace("\\n","<br>")
+    rows=(f'<tr><td>Staff Name</td><td>{name}</td></tr>'
+          f'<tr><td>MAP ID</td><td>{staff_code}</td></tr>'
+          f'<tr><td>Department</td><td>{department or "—"}</td></tr>'
+          f'<tr><td>Staff Email</td><td>{email or "—"}</td></tr>'
+          f'<tr><td>Leave Date</td><td>{safe_date}</td></tr>'
+          f'<tr><td>Reason</td><td>{safe_reason}</td></tr>')
+    return f"""<!doctype html><html><body style="margin:0;padding:24px;background:#f3f6fb;font-family:Arial,sans-serif;color:#172033">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center">
+    <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e5eaf3;border-radius:12px;overflow:hidden">
+    <tr><td style="background:#172b59;padding:22px 26px;color:#ffffff"><div style="font-size:12px;letter-spacing:1px;color:#cbd8ff">MAP SERVICES</div><div style="font-size:22px;font-weight:bold;margin-top:7px">Staff Leave Request</div></td></tr>
+    <tr><td style="padding:26px"><div style="display:inline-block;padding:7px 12px;border-radius:20px;background:#eef2ff;color:#3157d5;font-size:12px;font-weight:bold">{html_escape(status_label.upper())}</div>
+    <h2 style="font-size:20px;margin:18px 0 8px">{html_escape(title)}</h2><p style="font-size:14px;line-height:1.6;color:#475569">{html_escape(intro)}</p>
+    <h3 style="font-size:15px;margin:24px 0 10px">Staff Details</h3>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-size:14px">{''.join(f'<tr><td style="width:34%;padding:12px;background:#f6f8fc;border-bottom:1px solid #e5eaf3;color:#64748b;font-weight:bold">{label}</td><td style="padding:12px;border-bottom:1px solid #e5eaf3;color:#172033">{value}</td></tr>' for label,value in [('Staff Name',name),('MAP ID',staff_code),('Department',department or '—'),('Staff Email',email or '—'),('Leave Date',safe_date),('Reason',safe_reason)])}</table>
+    <p style="font-size:14px;line-height:1.6;margin-top:24px;color:#475569">{'Please review this request and approve or reject it from the admin dashboard.' if status_label=='Pending' else 'This is an update regarding your leave request.'}</p>
+    <p style="font-size:14px;margin-top:28px">Regards,<br><strong>MAP Staff Attendance System</strong></p></td></tr>
+    <tr><td style="padding:14px 26px;background:#f6f8fc;color:#94a3b8;font-size:11px">This is an automated notification. Please do not reply to this email.</td></tr>
+    </table></td></tr></table></body></html>"""
+
+def send_gmail_api_email(recipient, subject, body, html_body=None):
     refresh_token=os.environ.get("GMAIL_REFRESH_TOKEN","").strip()
     if not refresh_token:
         app.logger.error("Gmail API is not connected: GMAIL_REFRESH_TOKEN is missing")
@@ -246,6 +273,8 @@ def send_gmail_api_email(recipient, subject, body):
     message["From"]=os.environ.get("GMAIL_FROM_EMAIL","kalyani@mapservices.in").strip()
     message["Subject"]=subject
     message.set_content(body)
+    if html_body:
+        message.add_alternative(html_body,subtype="html")
     raw=base64.urlsafe_b64encode(message.as_bytes()).decode("ascii").rstrip("=")
     result=gmail_api_request("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
         json.dumps({"raw":raw}).encode("utf-8"),
@@ -261,16 +290,18 @@ def send_leave_decision_email(staff, leave_date, reason, decision):
     body=(f"Hello {staff['name']},\\n\\nYour leave request has been {decision.lower()}.\\n\\n"
           f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
           f"Leave Date: {leave_date}\\nReason: {reason}\\n\\n"
-          "Regards,\\nStaff QR Attendance Admin")
-    return send_gmail_api_email(recipient,f"Leave Request {decision} - {leave_date}",body)
+          "Regards,\\nMAP Staff Attendance System")
+    html_body=leave_email_html(f"Leave Request {decision}",f"Your leave request has been {decision.lower()}.",staff,leave_date,reason,decision)
+    return send_gmail_api_email(recipient,f"Leave Request {decision} - {leave_date}",body,html_body)
 
 def send_leave_request_email(staff, leave_date, reason):
-    body=("A staff leave request requires your review.\\n\\n"
+    body=(f"A staff leave request from {staff['name']} requires your review.\\n\\n"
           f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
           f"Department: {staff['department']}\\nLeave Date: {leave_date}\\n"
           f"Reason: {reason}\\n\\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
+    html_body=leave_email_html("Leave Request Received","A new leave request has been submitted by a staff member and requires your review.",staff,leave_date,reason,"Pending")
     return send_gmail_api_email("kalyani@mapservices.in",
-        f"Leave Approval Required - {staff['name']} ({staff['staff_code']})",body)
+        f"Leave Approval Required - {staff['name']} ({staff['staff_code']})",body,html_body)
 
 def valid_day(value):
     try:
