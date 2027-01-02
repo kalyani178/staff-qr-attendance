@@ -110,6 +110,14 @@ def init_db():
           reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
           requested_at TEXT NOT NULL, reviewed_at TEXT, reviewer TEXT,
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
+        if DATABASE_URL:
+            lr_columns={row["column_name"] for row in con.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='leave_requests'").fetchall()}
+            if "gmail_thread_id" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS gmail_thread_id TEXT")
+        else:
+            lr_columns={row["name"] for row in con.execute("PRAGMA table_info(leave_requests)").fetchall()}
+            if "gmail_thread_id" not in lr_columns:
+                con.execute("ALTER TABLE leave_requests ADD COLUMN gmail_thread_id TEXT")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS password_reset_requests(
@@ -233,14 +241,28 @@ def gmail_oauth_config():
         raise RuntimeError("Gmail OAuth settings are incomplete. Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET and GMAIL_REDIRECT_URI in Render.")
     return client_id,client_secret,redirect_uri
 
-def gmail_api_request(url, data, headers=None):
-    req=urllib.request.Request(url,data=data,headers=headers or {},method="POST")
+def gmail_api_request(url, data=None, headers=None, method=None):
+    req=urllib.request.Request(url,data=data,headers=headers or {},method=method or ("POST" if data is not None else "GET"))
     try:
         with urllib.request.urlopen(req,timeout=25) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail=exc.read().decode("utf-8","replace")[:1000]
         raise RuntimeError(f"Gmail API returned HTTP {exc.code}: {detail}") from exc
+
+def gmail_access_token():
+    refresh_token=os.environ.get("GMAIL_REFRESH_TOKEN","").strip()
+    if not refresh_token:
+        raise RuntimeError("GMAIL_REFRESH_TOKEN is missing. Reconnect Gmail.")
+    client_id,client_secret,_=gmail_oauth_config()
+    token=gmail_api_request("https://oauth2.googleapis.com/token",urllib.parse.urlencode({
+        "client_id":client_id,"client_secret":client_secret,"refresh_token":refresh_token,
+        "grant_type":"refresh_token"
+    }).encode("utf-8"),{"Content-Type":"application/x-www-form-urlencoded"})
+    access_token=token.get("access_token")
+    if not access_token:
+        raise RuntimeError("Google did not return an access token. Reconnect Gmail API.")
+    return access_token
 
 def leave_email_html(title, intro, staff, leave_date, reason, status_label="Pending"):
     name=html_escape(str(staff["name"] or ""))
@@ -269,18 +291,10 @@ def leave_email_html(title, intro, staff, leave_date, reason, status_label="Pend
     </table></td></tr></table></body></html>"""
 
 def send_gmail_api_email(recipient, subject, body, html_body=None):
-    refresh_token=os.environ.get("GMAIL_REFRESH_TOKEN","").strip()
-    if not refresh_token:
+    if not os.environ.get("GMAIL_REFRESH_TOKEN","").strip():
         app.logger.error("Gmail API is not connected: GMAIL_REFRESH_TOKEN is missing")
         return False
-    client_id,client_secret,_=gmail_oauth_config()
-    token=gmail_api_request("https://oauth2.googleapis.com/token",urllib.parse.urlencode({
-        "client_id":client_id,"client_secret":client_secret,"refresh_token":refresh_token,
-        "grant_type":"refresh_token"
-    }).encode("utf-8"),{"Content-Type":"application/x-www-form-urlencoded"})
-    access_token=token.get("access_token")
-    if not access_token:
-        raise RuntimeError("Google did not return an access token. Reconnect Gmail API.")
+    access_token=gmail_access_token()
     message=EmailMessage()
     message["To"]=recipient
     message["From"]=os.environ.get("GMAIL_FROM_EMAIL","kalyani@mapservices.in").strip()
@@ -293,7 +307,7 @@ def send_gmail_api_email(recipient, subject, body, html_body=None):
         json.dumps({"raw":raw}).encode("utf-8"),
         {"Authorization":f"Bearer {access_token}","Content-Type":"application/json"})
     app.logger.info("Gmail API accepted email; message_id=%s",result.get("id","unknown"))
-    return True
+    return result
 
 def send_leave_decision_email(staff, leave_date, reason, decision):
     recipient=(staff['email'] or '').strip()
@@ -307,14 +321,18 @@ def send_leave_decision_email(staff, leave_date, reason, decision):
     html_body=leave_email_html(f"Leave Request {decision}",f"Your leave request has been {decision.lower()}.",staff,leave_date,reason,decision)
     return send_gmail_api_email(recipient,f"Leave Request {decision} - {leave_date}",body,html_body)
 
-def send_leave_request_email(staff, leave_date, reason):
-    body=(f"A staff leave request from {staff['name']} requires your review.\\n\\n"
+def send_leave_request_email(staff, leave_date, reason, request_id):
+    body=(f"Leave Request ID: {request_id}\\n\\nA staff leave request from {staff['name']} requires your review.\\n\\n"
           f"Staff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\n"
           f"Department: {staff['department']}\\nLeave Date: {leave_date}\\n"
-          f"Reason: {reason}\\n\\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
-    html_body=leave_email_html("Leave Request Received","A new leave request has been submitted by a staff member and requires your review.",staff,leave_date,reason,"Pending")
-    return send_gmail_api_email("kalyani@mapservices.in",
-        f"Leave Approval Required - {staff['name']} ({staff['staff_code']})",body,html_body)
+          f"Reason: {reason}\\n\\nReply to this same email with only APPROVED or REJECTED on the first line.")
+    html_body=leave_email_html("Leave Request Received",f"Request ID: {request_id}. Reply to this email with APPROVED or REJECTED on the first line.",staff,leave_date,reason,"Pending")
+    result=send_gmail_api_email("kalyani@mapservices.in",
+        f"Leave Approval Required - Request #{request_id} - {staff['name']} ({staff['staff_code']})",body,html_body)
+    if result and result.get("threadId"):
+        with connect() as con:
+            con.execute("UPDATE leave_requests SET gmail_thread_id=? WHERE id=?",(result["threadId"],request_id))
+    return result
 
 def valid_day(value):
     try:
@@ -349,7 +367,7 @@ def gmail_connect():
     state=secrets.token_urlsafe(32)
     session["gmail_oauth_state"]=state
     params={"client_id":client_id,"redirect_uri":redirect_uri,"response_type":"code",
-            "scope":"https://www.googleapis.com/auth/gmail.send","access_type":"offline",
+            "scope":"https://www.googleapis.com/auth/gmail.modify","access_type":"offline",
             "prompt":"consent","include_granted_scopes":"true","state":state}
     return redirect("https://accounts.google.com/o/oauth2/v2/auth?"+urllib.parse.urlencode(params))
 
@@ -1096,13 +1114,14 @@ def staff_leave_request():
                 if pending or already or weekoff or attendance:
                     return back(f'Leave dates conflict with an existing request, leave, week off or attendance on {d}. Please choose another date range.')
                 day+=timedelta(days=1)
-            con.execute("INSERT INTO leave_requests(staff_id,leave_date,to_date,reason,status,requested_at) VALUES(?,?,?,?,'Pending',?)",(staff_id,from_value,to_value,reason,now().isoformat()))
+            inserted=con.execute("INSERT INTO leave_requests(staff_id,leave_date,to_date,reason,status,requested_at) VALUES(?,?,?,?,'Pending',?) RETURNING id",(staff_id,from_value,to_value,reason,now().isoformat())).fetchone()
+        request_id=inserted["id"]
     except Exception:
         app.logger.exception('Leave request could not be saved')
         return back('Leave request could not be saved. Please try again or contact admin.')
     period=f"{from_value} to {to_value} ({leave_days} day(s))"
     try:
-        sent=send_leave_request_email(staff,period,reason)
+        sent=send_leave_request_email(staff,period,reason,request_id)
         if sent: return back(f'Leave request for {leave_days} day(s) submitted successfully and is pending approval. Approval email sent to kalyani@mapservices.in.')
         return back('Leave request saved successfully and is pending approval, but email settings are incomplete. Please contact admin.')
     except Exception as exc:
@@ -1165,6 +1184,97 @@ def review_leave_request(request_id):
         app.logger.exception('Leave decision email failed')
         flash('Leave decision saved, but staff email could not be sent. Check Gmail API settings.')
     return redirect(url_for('dashboard',date=row['leave_date']))
+
+
+def gmail_decode_message_part(part):
+    data=(part.get("body") or {}).get("data")
+    if data:
+        try:
+            return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8","replace")
+        except Exception:
+            return ""
+    return "".join(gmail_decode_message_part(p) for p in (part.get("parts") or []))
+
+def sync_leave_email_replies():
+    access_token=gmail_access_token()
+    headers={"Authorization":f"Bearer {access_token}"}
+    processed=0
+    with connect() as con:
+        pending=con.execute("""SELECT lr.*,s.name,s.staff_code,s.department,s.email
+          FROM leave_requests lr JOIN staff s ON s.id=lr.staff_id
+          WHERE lr.status='Pending' AND lr.gmail_thread_id IS NOT NULL""").fetchall()
+    for row in pending:
+        thread=gmail_api_request(
+            "https://gmail.googleapis.com/gmail/v1/users/me/threads/"+urllib.parse.quote(str(row["gmail_thread_id"]),safe="")+"?format=full",
+            headers=headers,method="GET")
+        messages=thread.get("messages",[])
+        messages.sort(key=lambda m:int(m.get("internalDate","0")))
+        decision=None
+        hr_email=os.environ.get("GMAIL_FROM_EMAIL","kalyani@mapservices.in").strip().lower()
+        for msg in messages[1:]:
+            msg_headers={h.get("name","").lower():h.get("value","") for h in (msg.get("payload") or {}).get("headers",[])}
+            if hr_email not in msg_headers.get("from","").lower():
+                continue
+            text_body=gmail_decode_message_part(msg.get("payload") or {})
+            first=next((line.strip().upper() for line in text_body.splitlines() if line.strip()),"")
+            if first in ("APPROVED","REJECTED"):
+                decision="Approved" if first=="APPROVED" else "Rejected"
+        if not decision:
+            continue
+        start_date=date.fromisoformat(row["leave_date"])
+        end_date=date.fromisoformat(row.get("to_date") or row["leave_date"])
+        if decision=="Approved":
+            day=start_date
+            conflict_date=None
+            while day<=end_date:
+                d=day.isoformat()
+                conflict=con.execute("SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?",(row["staff_id"],d)).fetchone()
+                attendance=con.execute("SELECT id FROM attendance WHERE staff_id=? AND attendance_date=?",(row["staff_id"],d)).fetchone()
+                if conflict or attendance:
+                    conflict_date=d
+                    break
+                day+=timedelta(days=1)
+            if conflict_date:
+                app.logger.warning("Email approval for request %s skipped: date conflict %s",row["id"],conflict_date)
+                continue
+            day=start_date
+            while day<=end_date:
+                con.execute("INSERT INTO leaves(staff_id,leave_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,leave_date) DO UPDATE SET reason=excluded.reason",(row["staff_id"],day.isoformat(),row["reason"]))
+                day+=timedelta(days=1)
+        con.execute("UPDATE leave_requests SET status=?,reviewed_at=?,reviewer=? WHERE id=? AND status='Pending'",
+                    (decision,now().isoformat(),"Email Reply - HR",row["id"]))
+        days=(end_date-start_date).days+1
+        period=f"{start_date.isoformat()} to {end_date.isoformat()} ({days} day(s))"
+        try:
+            send_leave_decision_email(row,period,row["reason"],decision)
+        except Exception:
+            app.logger.exception("Staff decision email failed for request %s",row["id"])
+        processed+=1
+    return processed
+
+@app.route("/admin/sync-leave-replies",methods=["POST"])
+@admin_required
+def admin_sync_leave_replies():
+    try:
+        count=sync_leave_email_replies()
+        flash(f"Email reply sync completed. {count} leave request(s) updated.")
+    except Exception:
+        app.logger.exception("Leave reply sync failed")
+        flash("Could not read HR email replies. Reconnect Gmail with new permissions and check Render Logs.")
+    return redirect(url_for("dashboard",tab="leave"))
+
+@app.route("/tasks/sync-leave-replies")
+def scheduled_sync_leave_replies():
+    token=os.environ.get("LEAVE_REPLY_SYNC_TOKEN","").strip()
+    supplied=request.args.get("token","")
+    if not token or not secrets.compare_digest(token,supplied):
+        abort(403)
+    try:
+        count=sync_leave_email_replies()
+        return {"ok":True,"updated":count}
+    except Exception:
+        app.logger.exception("Scheduled leave reply sync failed")
+        return {"ok":False,"error":"Gmail sync failed"},500
 
 @app.route("/week-off/mark",methods=["POST"])
 @admin_required
