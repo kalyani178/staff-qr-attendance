@@ -210,10 +210,10 @@ def send_leave_request_email(staff, leave_date, reason):
     if not all([host,username,password,sender]):
         return False
     msg=EmailMessage()
-    msg['Subject']=f\"Leave Approval Required - {staff['name']} ({staff['staff_code']})\"
+    msg['Subject']=f"Leave Approval Required - {staff['name']} ({staff['staff_code']})"
     msg['From']=sender
     msg['To']='ram@mapservices.in'
-    msg.set_content(f\"A staff leave request requires your review.\\n\\nStaff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\nDepartment: {staff['department']}\\nLeave Date: {leave_date}\\nReason: {reason}\\n\\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.\")
+    msg.set_content(f"A staff leave request requires your review.\\n\\nStaff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\nDepartment: {staff['department']}\\nLeave Date: {leave_date}\\nReason: {reason}\\n\\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
     port=int(os.environ.get('SMTP_PORT','587'))
     with smtplib.SMTP(host,port,timeout=20) as server:
         server.starttls()
@@ -402,11 +402,11 @@ def dashboard():
       </form>
     </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
-    <div class=\"card\"><h3>Staff Leave Requests</h3>
-      {% if leave_requests %}<div class=\"table-wrap\"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Date</th><th>Reason</th><th>Requested</th><th>Action</th></tr>
+    <div class="card"><h3>Staff Leave Requests</h3>
+      {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Date</th><th>Reason</th><th>Requested</th><th>Action</th></tr>
       {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td><td>
-        <form method=\"post\" action=\"{{url_for('review_leave_request',request_id=lr.id)}}\" class=\"inline\"><button name=\"decision\" value=\"Approved\">Approve</button><button class=\"btn-danger\" name=\"decision\" value=\"Rejected\">Reject</button></form>
-      </td></tr>{% endfor %}</table></div>{% else %}<p class=\"muted\">No pending leave requests.</p>{% endif %}
+        <form method="post" action="{{url_for('review_leave_request',request_id=lr.id)}}" class="inline"><button name="decision" value="Approved">Approve</button><button class="btn-danger" name="decision" value="Rejected">Reject</button></form>
+      </td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No pending leave requests.</p>{% endif %}
     </div>
     <div class="card"><h3>Staff password reset requests</h3>
       {% if reset_requests %}<div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Requested</th><th>Set New Password</th></tr>
@@ -891,13 +891,13 @@ def staff_leave_request():
         return redirect(url_for('employee_portal'))
     with connect() as con:
         staff=con.execute('SELECT * FROM staff WHERE id=? AND active=1',(staff_id,)).fetchone()
-        existing=con.execute(\"SELECT id FROM leave_requests WHERE staff_id=? AND leave_date=? AND status='Pending'\",(staff_id,leave_date)).fetchone()
+        existing=con.execute("SELECT id FROM leave_requests WHERE staff_id=? AND leave_date=? AND status='Pending'",(staff_id,leave_date)).fetchone()
         already=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,leave_date)).fetchone()
         weekoff=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(staff_id,leave_date)).fetchone()
         if existing or already or weekoff:
             flash('A leave request or attendance status already exists for this date.')
             return redirect(url_for('employee_portal'))
-        con.execute(\"INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)\",(staff_id,leave_date,reason,now().isoformat()))
+        con.execute("INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)",(staff_id,leave_date,reason,now().isoformat()))
     try:
         sent=send_leave_request_email(staff,leave_date,reason)
         flash('Leave request submitted. Email sent to Ram for approval.' if sent else 'Leave request saved, but email is not configured. Admin must set SMTP settings in Render.')
@@ -933,7 +933,7 @@ def review_leave_request(request_id):
     decision=request.form.get('decision','')
     if decision not in ('Approved','Rejected'): abort(400)
     with connect() as con:
-        row=con.execute(\"SELECT * FROM leave_requests WHERE id=? AND status='Pending'\",(request_id,)).fetchone()
+        row=con.execute("SELECT * FROM leave_requests WHERE id=? AND status='Pending'",(request_id,)).fetchone()
         if not row: abort(404)
         if decision=='Approved':
             conflict=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(row['staff_id'],row['leave_date'])).fetchone()
