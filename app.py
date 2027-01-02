@@ -524,7 +524,7 @@ def edit_staff(staff_id):
         dept=request.form.get("department","").strip()
         phone=request.form.get("phone","").strip()
         email=request.form.get("email","").strip().lower()
-        if not re.fullmatch(r"MAP[0-9]+",code) or not name or not dept or (email and not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+",email)):
+        if not re.fullmatch(r"MAP[0-9]+",code) or not name or not dept or (email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email)):
             flash("Enter a valid MAP ID (for example MAP3092), name and department.")
             return redirect(url_for("edit_staff",staff_id=staff_id))
         try:
