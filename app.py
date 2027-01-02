@@ -862,9 +862,11 @@ def employee_portal():
         if(remaining>0)setTimeout(updateDutyCountdown,1000);
         </script>
       {% endif %}
+      <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Leave request Ram ko approval ke liye jayegi. Approval ke baad dashboard par Leave mark hoga.</p><form method="post" action="{{url_for('staff_leave_request')}}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
+      <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
       <p><a class="btn-muted" href="{{url_for('employee_logout')}}">Logout</a></p>
     </div>
-    """,staff=staff,record=record,day=day,remaining=remaining,checkout_ready=checkout_ready,duty_type=duty_type)
+    """,staff=staff,record=record,day=day,today=day,remaining=remaining,checkout_ready=checkout_ready,duty_type=duty_type)
 
 
 @app.route("/attendance/logout")
