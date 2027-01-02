@@ -513,132 +513,211 @@ def employee_location():
     staff_id=session.get("staff_id")
     if not staff_id:
         return redirect(url_for("employee_attendance"))
+    action=request.args.get("action","checkin") if request.method=="GET" else request.form.get("action","checkin")
+    if action not in ("checkin","checkout"):
+        abort(400)
     with connect() as con:
         staff=con.execute("SELECT * FROM staff WHERE id=? AND active=1",(staff_id,)).fetchone()
-    if not staff:
-        session.clear()
-        return redirect(url_for("employee_attendance"))
+        if not staff:
+            session.clear()
+            return redirect(url_for("employee_attendance"))
+        day=now().date().isoformat()
+        record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff_id,day)).fetchone()
     if request.method=="GET":
+        if action=="checkin" and record:
+            return redirect(url_for("employee_portal"))
+        if action=="checkout":
+            if not record or not record["check_in"] or record["check_out"]:
+                return redirect(url_for("employee_portal"))
+            checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
+            eligible_at=checkin_at+timedelta(hours=9)
+            if now()<eligible_at:
+                return redirect(url_for("employee_portal"))
         return page("Verify Office Location","""
         <div class="card" style="max-width:520px;text-align:center">
           <h3>{{staff.name}} — {{staff.staff_code}}</h3>
+          <p>{% if action=='checkout' %}Verify your office location to complete Check-Out.{% else %}Verify your office location to record Check-In.{% endif %}</p>
           <p>Attendance is accepted only within 100 metres of the office. Keep location permission enabled.</p>
           <p id="location-status" class="muted">Getting an accurate GPS reading. Please wait...</p>
           <p id="location-accuracy" class="muted">GPS accuracy: waiting for signal</p>
           <form id="location-form" method="post">
+            <input type="hidden" name="action" value="{{action}}">
             <input type="hidden" name="latitude" id="latitude">
             <input type="hidden" name="longitude" id="longitude">
             <input type="hidden" name="accuracy" id="accuracy">
           </form>
           <button type="button" id="retry-location" onclick="startLocation()" style="display:none">Try GPS Again</button>
-          <p><a class="btn-muted" href="{{url_for('login')}}">Go to Admin Dashboard</a></p>
-          <p><a href="{{url_for('employee_logout')}}">Not you? Logout</a></p>
+          <p><a class="btn-muted" href="{{url_for('employee_portal')}}">Back to Attendance</a></p>
+          <p><a href="{{url_for('employee_logout')}}">Logout</a></p>
         </div>
         <script>
         const statusBox=document.getElementById('location-status');
         const accuracyBox=document.getElementById('location-accuracy');
         const retryButton=document.getElementById('retry-location');
-        let watchId=null, bestPosition=null, submitted=false, startedAt=0, timer=null;
+        let watchId=null,bestPosition=null,submitted=false,timer=null;
         function stopWatch(){
           if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null;}
           if(timer){clearTimeout(timer);timer=null;}
         }
         function startLocation(){
-          stopWatch(); submitted=false; bestPosition=null; startedAt=Date.now();
-          retryButton.style.display='none';
+          stopWatch();submitted=false;bestPosition=null;retryButton.style.display='none';
           if(!window.isSecureContext){statusBox.textContent='GPS needs a secure HTTPS connection.';retryButton.style.display='inline-block';return;}
           if(!navigator.geolocation){statusBox.textContent='This browser does not support GPS.';retryButton.style.display='inline-block';return;}
           statusBox.textContent='Finding GPS signal. Please wait; accuracy improves as the phone gets a fix.';
           accuracyBox.textContent='GPS accuracy: waiting for signal';
           watchId=navigator.geolocation.watchPosition(p=>{
             if(submitted)return;
-            if(!bestPosition || p.coords.accuracy<bestPosition.coords.accuracy)bestPosition=p;
-            accuracyBox.textContent='Current GPS accuracy: '+Math.round(p.coords.accuracy)+' metres'+
-              (bestPosition && bestPosition!==p ? ' · Best: '+Math.round(bestPosition.coords.accuracy)+' metres' : '');
+            if(!bestPosition||p.coords.accuracy<bestPosition.coords.accuracy)bestPosition=p;
+            accuracyBox.textContent='Current GPS accuracy: '+Math.round(p.coords.accuracy)+' metres'+(bestPosition&&bestPosition!==p?' · Best: '+Math.round(bestPosition.coords.accuracy)+' metres':'');
             if(p.coords.accuracy<=50){
-              submitted=true;stopWatch();
-              statusBox.textContent='Accurate location received. Verifying office distance...';
+              submitted=true;stopWatch();statusBox.textContent='Accurate location received. Verifying office distance...';
               document.getElementById('latitude').value=p.coords.latitude;
               document.getElementById('longitude').value=p.coords.longitude;
               document.getElementById('accuracy').value=p.coords.accuracy;
               document.getElementById('location-form').submit();
-            }else{
-              statusBox.textContent='GPS signal is still improving. Keep this page open and wait.';
-            }
+            }else{statusBox.textContent='GPS signal is still improving. Keep this page open and wait.';}
           },e=>{
-            stopWatch();
-            statusBox.textContent='GPS error: '+e.message+'. Check Location permission and Precise Location, then try again.';
+            stopWatch();statusBox.textContent='GPS error: '+e.message+'. Check Location permission and Precise Location, then try again.';
             retryButton.style.display='inline-block';
           },{enableHighAccuracy:true,timeout:60000,maximumAge:0});
           timer=setTimeout(()=>{
-            if(submitted)return;
-            stopWatch();
+            if(submitted)return;stopWatch();
             if(bestPosition){
               accuracyBox.textContent='Best GPS accuracy received: '+Math.round(bestPosition.coords.accuracy)+' metres. Required: 50 metres or better.';
               statusBox.textContent='GPS is not accurate enough yet. Move to an open area and tap Try GPS Again.';
-            }else{
-              statusBox.textContent='No GPS fix received. Turn on Location and try again outdoors.';
-            }
+            }else{statusBox.textContent='No GPS fix received. Turn on Location and try again outdoors.';}
             retryButton.style.display='inline-block';
           },30000);
         }
         startLocation();
         </script>
-        """,staff=staff)
+        """,staff=staff,action=action)
     try:
-        lat=float(request.form.get("latitude")); lon=float(request.form.get("longitude")); accuracy=float(request.form.get("accuracy"))
-        if not (-90<=lat<=90 and -180<=lon<=180): raise ValueError()
-        if not math.isfinite(accuracy) or accuracy<0 or accuracy>50: 
+        lat=float(request.form.get("latitude"));lon=float(request.form.get("longitude"));accuracy=float(request.form.get("accuracy"))
+        if not (-90<=lat<=90 and -180<=lon<=180):raise ValueError()
+        if not math.isfinite(accuracy) or accuracy<0 or accuracy>50:
             return page("GPS Accuracy Too Low","""
             <div class='card' style='max-width:520px;text-align:center'>
               <p>Your phone reported GPS accuracy of {{accuracy|round|int}} metres. The required accuracy is 50 metres or better.</p>
               <p>This can happen temporarily even when you are at the office. Move near an open area and try again.</p>
-              <a class='btn' href='{{url_for("employee_location")}}'>Try GPS Again</a>
-              <p><a href='{{url_for("employee_logout")}}'>Logout</a></p>
-            </div>""",staff=staff,accuracy=accuracy)
+              <a class='btn' href='{{url_for("employee_location",action=action)}}'>Try GPS Again</a>
+              <p><a href='{{url_for("employee_portal")}}'>Back to Attendance</a></p>
+            </div>""",staff=staff,accuracy=accuracy,action=action)
     except (TypeError,ValueError):
         return page("Location Verification Failed","""
         <div class='card' style='max-width:520px;text-align:center'>
           <p>GPS coordinates could not be read. Please try again.</p>
-          <a class='btn' href='{{url_for("employee_location")}}'>Try GPS Again</a>
-        </div>""",staff=staff)
-    office_lat=get_setting("office_lat"); office_lon=get_setting("office_lon")
+          <a class='btn' href='{{url_for("employee_location",action=action)}}'>Try GPS Again</a>
+          <p><a href='{{url_for("employee_portal")}}'>Back to Attendance</a></p>
+        </div>""",staff=staff,action=action)
+    office_lat=get_setting("office_lat");office_lon=get_setting("office_lon")
     if not office_lat or not office_lon:
         return page("Office Location Not Set","<div class='card'>Admin must first set the office location from the dashboard.</div>",staff=staff)
     distance=distance_metres(lat,lon,float(office_lat),float(office_lon))
     if distance>100:
-        return page("Attendance Not Allowed","<div class='card'><h3>{{staff.name}}</h3><p>You are approximately {{distance|round|int}} metres from the office. Attendance is allowed only within 100 metres.</p><p><a href='{{url_for('employee_logout')}}'>Logout</a></p></div>",staff=staff,distance=distance)
+        return page("Attendance Not Allowed","<div class='card'><h3>{{staff.name}}</h3><p>You are approximately {{distance|round|int}} metres from the office. Attendance is allowed only within 100 metres.</p><p><a href='{{url_for('employee_portal')}}'>Back to Attendance</a></p></div>",staff=staff,distance=distance)
     with connect() as con:
-        t=now(); day=t.date().isoformat(); stamp=t.strftime("%I:%M:%S %p")
+        t=now();day=t.date().isoformat();stamp=t.strftime("%I:%M:%S %p")
         leave=con.execute("SELECT id FROM leaves WHERE staff_id=? AND leave_date=?",(staff["id"],day)).fetchone()
         if leave:
-            status="Leave recorded"; detail="Your attendance is marked as leave today."
+            status="Leave recorded";detail="Your attendance is marked as leave today."
         else:
             record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff["id"],day)).fetchone()
-            if record is None:
-                con.execute("INSERT INTO attendance(staff_id,attendance_date,check_in) VALUES(?,?,?)",(staff["id"],day,stamp))
-                con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_in_lat,check_in_lon,check_in_accuracy)
-                  VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
-                  check_in_lat=excluded.check_in_lat,check_in_lon=excluded.check_in_lon,check_in_accuracy=excluded.check_in_accuracy""",
-                  (staff["id"],day,lat,lon,accuracy))
-                status="Check-in recorded"; detail="Your attendance entry has been saved."
-            elif record["check_out"] is None:
-                con.execute("UPDATE attendance SET check_out=? WHERE id=?",(stamp,record["id"]))
-                con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_out_lat,check_out_lon,check_out_accuracy)
-                  VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
-                  check_out_lat=excluded.check_out_lat,check_out_lon=excluded.check_out_lon,check_out_accuracy=excluded.check_out_accuracy""",
-                  (staff["id"],day,lat,lon,accuracy))
-                status="Check-out recorded"; detail="Your attendance exit has been saved."
+            if action=="checkin":
+                if record is None:
+                    con.execute("INSERT INTO attendance(staff_id,attendance_date,check_in) VALUES(?,?,?)",(staff["id"],day,stamp))
+                    con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_in_lat,check_in_lon,check_in_accuracy)
+                      VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
+                      check_in_lat=excluded.check_in_lat,check_in_lon=excluded.check_in_lon,check_in_accuracy=excluded.check_in_accuracy""",
+                      (staff["id"],day,lat,lon,accuracy))
+                    status="Check-in recorded";detail="Your attendance entry has been saved. Your 9-hour duty timer has started."
+                else:
+                    status="Check-in already recorded";detail="Today's check-in is already saved."
             else:
-                status="Attendance already completed"; detail="Both check-in and check-out are already recorded for today."
+                if not record or not record["check_in"] or record["check_out"]:
+                    status="Check-Out unavailable";detail="There is no open check-in available to check out."
+                else:
+                    checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
+                    eligible_at=checkin_at+timedelta(hours=9)
+                    if t<eligible_at:
+                        remaining=max(0,int((eligible_at-t).total_seconds()))
+                        status="Check-Out not available yet"
+                        detail=f"Complete 9 hours of duty. Please wait {remaining//3600}h {(remaining%3600)//60}m."
+                    else:
+                        con.execute("UPDATE attendance SET check_out=? WHERE id=? AND check_out IS NULL",(stamp,record["id"]))
+                        con.execute("""INSERT INTO attendance_locations(staff_id,attendance_date,check_out_lat,check_out_lon,check_out_accuracy)
+                          VALUES(?,?,?,?,?) ON CONFLICT(staff_id,attendance_date) DO UPDATE SET
+                          check_out_lat=excluded.check_out_lat,check_out_lon=excluded.check_out_lon,check_out_accuracy=excluded.check_out_accuracy""",
+                          (staff["id"],day,lat,lon,accuracy))
+                        status="Check-Out recorded";detail="Your manual Check-Out has been saved."
     return page(status,"""
     <div class="card" style="max-width:520px;text-align:center">
       <h2>{{status}}</h2><h3>{{staff.name}}</h3><p>{{staff.staff_code}} · {{staff.department}}</p>
       <p>{{detail}}</p><div class="stat">{{stamp}}</div>
       <p class="muted">{{day}} · India time · Distance from office: {{distance|round|int}} metres</p>
-      <p><a class="btn" href="{{url_for('employee_logout')}}">Logout</a></p>
+      <p><a class="btn" href="{{url_for('employee_portal')}}">View Attendance / Check-Out</a></p>
+      <p><a href="{{url_for('employee_logout')}}">Logout</a></p>
     </div>
     """,staff=staff,status=status,detail=detail,stamp=stamp,day=day,distance=distance)
+
+
+@app.route("/attendance/portal")
+def employee_portal():
+    staff_id=session.get("staff_id")
+    if not staff_id:
+        return redirect(url_for("employee_attendance"))
+    day=now().date().isoformat()
+    with connect() as con:
+        staff=con.execute("SELECT * FROM staff WHERE id=? AND active=1",(staff_id,)).fetchone()
+        record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff_id,day)).fetchone()
+    if not staff:
+        session.clear()
+        return redirect(url_for("employee_attendance"))
+    if not record or not record["check_in"]:
+        return redirect(url_for("employee_location",action="checkin"))
+    checkin_at=datetime.strptime(day+" "+record["check_in"],"%Y-%m-%d %I:%M:%S %p").replace(tzinfo=TZ)
+    eligible_at=checkin_at+timedelta(hours=9)
+    remaining=max(0,int((eligible_at-now()).total_seconds()))
+    checkout_ready=remaining==0 and not record["check_out"]
+    return page("My Staff Attendance","""
+    <div class="card" style="max-width:560px;text-align:center">
+      <h3>{{staff.name}} — {{staff.staff_code}}</h3>
+      <p class="muted">{{staff.department}} · {{day}} · India time</p>
+      <div class="grid">
+        <div class="card"><small>Check-In Time</small><div class="stat">{{record.check_in}}</div></div>
+        <div class="card"><small>Required Duty</small><div class="stat">09:00:00</div></div>
+      </div>
+      {% if record.check_out %}
+        <h3 class="status present">Check-Out Completed</h3>
+        <p>Check-Out Time: <strong>{{record.check_out}}</strong></p>
+      {% else %}
+        <h3 id="duty-state">{% if checkout_ready %}9 hours completed — Check-Out is available{% else %}9-hour duty in progress{% endif %}</h3>
+        <div class="stat" id="duty-countdown" data-remaining="{{remaining}}">{{'%02d'|format(remaining//3600)}}:{{'%02d'|format((remaining%3600)//60)}}:{{'%02d'|format(remaining%60)}}</div>
+        <p class="muted" id="duty-message">{% if checkout_ready %}You can now manually check out after office location verification.{% else %}Check-Out will become available after 9 hours from your Check-In time.{% endif %}</p>
+        <a id="checkout-button" class="btn" href="{{url_for('employee_location',action='checkout')}}" {% if not checkout_ready %}style="pointer-events:none;opacity:.45" aria-disabled="true"{% endif %}>Verify Location &amp; Check Out</a>
+        <script>
+        let remaining=Number(document.getElementById('duty-countdown').dataset.remaining);
+        const countdown=document.getElementById('duty-countdown');
+        const checkout=document.getElementById('checkout-button');
+        const state=document.getElementById('duty-state');
+        const message=document.getElementById('duty-message');
+        function updateDutyCountdown(){
+          if(remaining<=0){
+            countdown.textContent='00:00:00';state.textContent='9 hours completed — Check-Out is available';
+            message.textContent='You can now manually check out after office location verification.';
+            checkout.style.pointerEvents='auto';checkout.style.opacity='1';checkout.removeAttribute('aria-disabled');return;
+          }
+          const h=Math.floor(remaining/3600),m=Math.floor((remaining%3600)/60),s=remaining%60;
+          countdown.textContent=[h,m,s].map(v=>String(v).padStart(2,'0')).join(':');
+          remaining--;setTimeout(updateDutyCountdown,1000);
+        }
+        if(remaining>0)setTimeout(updateDutyCountdown,1000);
+        </script>
+      {% endif %}
+      <p><a class="btn-muted" href="{{url_for('employee_logout')}}">Logout</a></p>
+    </div>
+    """,staff=staff,record=record,day=day,remaining=remaining,checkout_ready=checkout_ready)
+
 
 @app.route("/attendance/logout")
 def employee_logout():
