@@ -561,12 +561,6 @@ def dashboard():
           {% elif not r.week_off_id %}
             <form method="post" action="{{url_for('mark_leave')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="leave_date" value="{{selected}}"><input name="reason" placeholder="Reason (optional)"><button class="btn-muted">Mark Leave</button></form>
           {% endif %}
-          {% if r.check_in %}
-            <form method="post" action="{{url_for('delete_punch_in',staff_id=r.id)}}" class="inline" onsubmit="return confirm('Delete only this staff member’s punch-in for {{selected}}? Check-out will be kept.');">
-              <input type="hidden" name="attendance_date" value="{{selected}}">
-              <button type="submit" class="btn-danger">Delete Punch-in</button>
-            </form>
-          {% endif %}
         </td>
       </tr>{% endfor %}</table></div>
       <p id="attendance-search-count" class="muted"></p>
@@ -745,28 +739,6 @@ def edit_staff(staff_id):
       </form>
     </div>"""
     return page("Edit Staff Details",body,staff=staff)
-
-
-@app.route("/attendance/<int:staff_id>/delete-punch-in",methods=["POST"])
-@admin_required
-def delete_punch_in(staff_id):
-    attendance_date=valid_day(request.form.get("attendance_date") or "")
-    with connect() as con:
-        cur=con.execute(
-            "UPDATE attendance SET check_in=NULL WHERE staff_id=? AND attendance_date=? AND check_in IS NOT NULL",
-            (staff_id,attendance_date)
-        )
-        if cur.rowcount==0:
-            flash("No punch-in record found for that staff member and date.")
-            return redirect(url_for("dashboard",tab="attendance",date=attendance_date))
-        con.execute(
-            """UPDATE attendance_locations
-               SET check_in_lat=NULL,check_in_lon=NULL,check_in_accuracy=NULL
-               WHERE staff_id=? AND attendance_date=?""",
-            (staff_id,attendance_date)
-        )
-    flash("Punch-in deleted. The check-out record and other staff attendance were not changed.")
-    return redirect(url_for("dashboard",tab="attendance",date=attendance_date))
 
 
 @app.route("/staff/<int:staff_id>/delete",methods=["POST"])
