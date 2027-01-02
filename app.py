@@ -351,7 +351,10 @@ def send_leave_request_email(staff, leave_date, reason, request_id):
     action_html=(f'<div style="margin:28px 0;padding:20px;background:#f3f6ff;border-radius:12px;text-align:center">'
         f'<a href="{html_escape(approval_url, quote=True)}" style="display:inline-block;background:#3157d5;color:#ffffff;text-decoration:none;padding:14px 22px;border-radius:9px;font-weight:bold">Select Approved Leave Dates</a>'
         f'<p style="font-size:12px;color:#64748b;margin:12px 0 0">Choose the approved From and To dates. Only those selected days will be marked as Leave.</p></div>')
-    html_body=html_body.replace("</td></tr></table></td></tr></table></body>",action_html+"</td></tr></table></td></tr></table></body>")
+    html_body=html_body.replace(
+        '<p style="font-size:14px;margin-top:28px">Regards,',
+        action_html+'<p style="font-size:14px;margin-top:28px">Regards,'
+    )
     result=send_gmail_api_email("kalyani@mapservices.in",
         f"Leave Approval Required - Request #{request_id} - {staff['name']} ({staff['staff_code']})",body,html_body)
     if result and result.get("threadId"):
