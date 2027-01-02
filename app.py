@@ -570,6 +570,8 @@ def dashboard():
     </div>
     <div class="card"><h3>One Common Staff QR Code</h3><p>All employees scan this same QR, then sign in with their own Staff ID and password. The QR does not identify or select an employee.</p><p><img src="{{url_for('common_qr_png')}}" alt="Common staff attendance QR" style="width:250px;max-width:100%"></p><p><a class="btn" href="{{url_for('common_qr_png')}}">Download Common QR PNG</a> <a class="btn btn-muted" href="{{url_for('employee_attendance')}}">Open staff attendance page</a></p></div>
     <div class="card"><h3>Staff Leave Requests — All Status</h3>
+      <p class="muted">HR can reply to the original Gmail request with APPROVED or REJECTED. Click below to fetch and apply email replies.</p>
+      <form method="post" action="{{url_for('admin_sync_leave_replies')}}" style="margin:12px 0 18px"><button type="submit">Sync HR Email Replies</button></form>
       {% if leave_requests %}<div class="table-wrap"><table><tr><th>Staff</th><th>MAP ID</th><th>Leave Period</th><th>Reason</th><th>Requested</th><th>Status</th><th>Reviewed At</th><th>Action</th></tr>
       {% for lr in leave_requests %}<tr><td>{{lr.name}}</td><td>{{lr.staff_code}}</td><td>{{lr.leave_date}} to {{lr.to_date}}</td><td>{{lr.reason}}</td><td>{{lr.requested_at}}</td>
         <td><strong class="status {{'present' if lr.status=='Approved' else ('absent' if lr.status=='Rejected' else '')}}">{{lr.status}}</strong></td><td>{{lr.reviewed_at or '—'}}</td><td>
