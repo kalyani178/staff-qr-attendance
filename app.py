@@ -213,7 +213,7 @@ def send_leave_request_email(staff, leave_date, reason):
     msg['Subject']=f"Leave Approval Required - {staff['name']} ({staff['staff_code']})"
     msg['From']=sender
     msg['To']='ram@mapservices.in'
-    msg.set_content(f"A staff leave request requires your review.\\n\\nStaff: {staff['name']}\\nMAP ID: {staff['staff_code']}\\nDepartment: {staff['department']}\\nLeave Date: {leave_date}\\nReason: {reason}\\n\\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
+    msg.set_content(f"A staff leave request requires your review.\n\nStaff: {staff['name']}\nMAP ID: {staff['staff_code']}\nDepartment: {staff['department']}\nLeave Date: {leave_date}\nReason: {reason}\n\nPlease sign in to the Staff QR Attendance Admin Dashboard to approve or reject this request.")
     port=int(os.environ.get('SMTP_PORT','587'))
     with smtplib.SMTP(host,port,timeout=20) as server:
         server.starttls()
