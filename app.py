@@ -96,6 +96,11 @@ def init_db():
           leave_date TEXT NOT NULL, reason TEXT DEFAULT '',
           UNIQUE(staff_id,leave_date),
           FOREIGN KEY(staff_id) REFERENCES staff(id))""")
+        con.execute(f"""CREATE TABLE IF NOT EXISTS week_offs(
+          id {id_col}, staff_id {staff_id_col} NOT NULL,
+          week_off_date TEXT NOT NULL, reason TEXT DEFAULT '',
+          UNIQUE(staff_id,week_off_date),
+          FOREIGN KEY(staff_id) REFERENCES staff(id))""")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings(
           setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
         con.execute(f"""CREATE TABLE IF NOT EXISTS password_reset_requests(
@@ -264,20 +269,23 @@ def dashboard():
         staff=con.execute("SELECT * FROM staff WHERE active=1 ORDER BY name").fetchall()
         attendance=con.execute("""SELECT s.id,s.staff_code,s.name,s.department,s.phone,a.check_in,a.check_out,
           al.check_in_lat,al.check_in_lon,al.check_in_accuracy,al.check_out_lat,al.check_out_lon,al.check_out_accuracy,
-          l.id AS leave_id,l.reason AS leave_reason
+          l.id AS leave_id,l.reason AS leave_reason,
+          w.id AS week_off_id,w.reason AS week_off_reason
           FROM staff s
           LEFT JOIN attendance a ON a.staff_id=s.id AND a.attendance_date=?
           LEFT JOIN attendance_locations al ON al.staff_id=s.id AND al.attendance_date=?
           LEFT JOIN leaves l ON l.staff_id=s.id AND l.leave_date=?
-          WHERE s.active=1 ORDER BY s.name""",(selected,selected,selected)).fetchall()
+          LEFT JOIN week_offs w ON w.staff_id=s.id AND w.week_off_date=?
+          WHERE s.active=1 ORDER BY s.name""",(selected,selected,selected,selected)).fetchall()
     rows=[]
     for r in attendance:
         item=dict(r)
-        item["status"]="Leave" if r["leave_id"] else ("Present" if r["check_in"] else "Absent")
+        item["status"]="Week Off" if r["week_off_id"] else ("Leave" if r["leave_id"] else ("Present" if r["check_in"] else "Absent"))
         rows.append(item)
     present=sum(r["status"]=="Present" for r in rows)
     absent=sum(r["status"]=="Absent" for r in rows)
     on_leave=sum(r["status"]=="Leave" for r in rows)
+    week_off=sum(r["status"]=="Week Off" for r in rows)
     office_lat=get_setting("office_lat")
     office_lon=get_setting("office_lon")
     office_set=bool(office_lat and office_lon)
@@ -307,25 +315,33 @@ def dashboard():
       <div class="card">Present<div class="stat">{{present}}</div></div>
       <div class="card">Absent<div class="stat">{{absent}}</div></div>
       <div class="card">On Leave<div class="stat">{{on_leave}}</div></div>
+      <div class="card">Week Off<div class="stat">{{week_off}}</div></div>
       <div class="card">Total Active Staff<div class="stat">{{staff|length}}</div></div>
     </div>
     <div class="card"><h3>Daily Attendance</h3>
       <form method="get" class="inline"><label for="date">Select date:</label><input id="date" type="date" name="date" value="{{selected}}" required><button>Show Attendance</button></form>
       <p class="muted">A staff member is Present after check-in, Absent if no check-in is recorded, and On Leave if admin marks leave for that date.</p>
       <div class="card" style="margin:14px 0;padding:16px;background:#f8faff"><label for="attendance-search">Search Staff (Name / MAP ID / Mobile Number)</label><input id="attendance-search" type="search" style="max-width:520px;margin:7px 0 0" placeholder="Type staff name, MAP ID or mobile number..." oninput="filterDailyAttendance()" autocomplete="off"><p id="attendance-search-count" class="muted" style="margin:8px 0 0">Showing all staff</p></div>
-      <div class="table-wrap"><table id="daily-attendance-table"><tr><th>Staff ID</th><th>Name</th><th>Mobile</th><th>Department</th><th>Check-in</th><th>Check-in Location</th><th>Check-out</th><th>Check-out Location</th><th>Status</th><th>Leave action</th></tr>
+      <div class="table-wrap"><table id="daily-attendance-table"><tr><th>Staff ID</th><th>Name</th><th>Mobile</th><th>Department</th><th>Check-in</th><th>Check-in Location</th><th>Check-out</th><th>Check-out Location</th><th>Status</th><th>Manual Status</th></tr>
       {% for r in rows %}<tr data-staff-search="{{(r.name ~ ' ' ~ r.staff_code ~ ' ' ~ (r.phone or ''))|lower}}">
         <td>{{r.staff_code}}</td><td>{{r.name}}</td><td>{{r.phone or '—'}}</td><td>{{r.department}}</td>
         <td>{{r.check_in or '—'}}</td>
         <td>{% if r.check_in_lat is not none and r.check_in_lon is not none %}<a target="_blank" rel="noopener" href="https://www.google.com/maps?q={{r.check_in_lat}},{{r.check_in_lon}}">View Map</a><small> (±{{r.check_in_accuracy if r.check_in_accuracy is defined else 'GPS'}}m)</small>{% else %}—{% endif %}</td>
         <td>{{r.check_out or '—'}}</td>
         <td>{% if r.check_out_lat is not none and r.check_out_lon is not none %}<a target="_blank" rel="noopener" href="https://www.google.com/maps?q={{r.check_out_lat}},{{r.check_out_lon}}">View Map</a>{% else %}—{% endif %}</td>
-        <td class="status {{'present' if r.status=='Present' else ('leave' if r.status=='Leave' else 'absent')}}">{{r.status}}</td>
-        <td>{% if r.leave_id %}
-          <form method="post" action="{{url_for('remove_leave')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="leave_date" value="{{selected}}"><button class="btn-danger">Remove Leave</button></form>
-        {% else %}
-          <form method="post" action="{{url_for('mark_leave')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="leave_date" value="{{selected}}"><input name="reason" placeholder="Reason (optional)"><button class="btn-muted">Mark Leave</button></form>
-        {% endif %}</td>
+        <td class="status {{'present' if r.status=='Present' else ('leave' if r.status in ('Leave','Week Off') else 'absent')}}">{{r.status}}</td>
+        <td>
+          {% if r.week_off_id %}
+            <form method="post" action="{{url_for('remove_week_off')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="week_off_date" value="{{selected}}"><button class="btn-danger">Remove Week Off</button></form>
+          {% else %}
+            <form method="post" action="{{url_for('mark_week_off')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="week_off_date" value="{{selected}}"><input name="reason" placeholder="Reason (optional)"><button class="btn-muted">Mark Week Off</button></form>
+          {% endif %}
+          {% if r.leave_id %}
+            <form method="post" action="{{url_for('remove_leave')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="leave_date" value="{{selected}}"><button class="btn-danger">Remove Leave</button></form>
+          {% elif not r.week_off_id %}
+            <form method="post" action="{{url_for('mark_leave')}}" class="inline"><input type="hidden" name="staff_id" value="{{r.id}}"><input type="hidden" name="leave_date" value="{{selected}}"><input name="reason" placeholder="Reason (optional)"><button class="btn-muted">Mark Leave</button></form>
+          {% endif %}
+        </td>
       </tr>{% endfor %}</table></div>
       <p id="attendance-search-count" class="muted"></p>
       <p><a class="btn" href="{{url_for('export_csv',date=selected)}}">Download this day's CSV</a></p>
@@ -391,7 +407,7 @@ def dashboard():
     """
     with connect() as con:
         reset_requests=con.execute("SELECT r.id,r.requested_at,s.staff_code,s.name FROM password_reset_requests r JOIN staff s ON s.id=r.staff_id WHERE r.status='Pending' ORDER BY r.requested_at").fetchall()
-    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests)
+    return page("Admin Dashboard",body,staff=staff,rows=rows,selected=selected,present=present,absent=absent,on_leave=on_leave,week_off=week_off,office_set=office_set,office_lat=office_lat,office_lon=office_lon,reset_requests=reset_requests)
 
 @app.route("/office-location",methods=["POST"])
 @admin_required
@@ -696,8 +712,11 @@ def employee_location():
         return page("Attendance Not Allowed","<div class='card'><h3>{{staff.name}}</h3><p>You are approximately {{distance|round|int}} metres from the office. Attendance is allowed only within 100 metres.</p><p><a href='{{url_for('employee_portal')}}'>Back to Attendance</a></p></div>",staff=staff,distance=distance)
     with connect() as con:
         t=now();day=t.date().isoformat();stamp=t.strftime("%I:%M:%S %p")
+        week_off=con.execute("SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?",(staff["id"],day)).fetchone()
         leave=con.execute("SELECT id FROM leaves WHERE staff_id=? AND leave_date=?",(staff["id"],day)).fetchone()
-        if leave:
+        if week_off:
+            status="Week Off";detail="Admin has marked today as your Week Off. Attendance check-in is not required."
+        elif leave:
             status="Leave recorded";detail="Your attendance is marked as leave today."
         else:
             record=con.execute("SELECT * FROM attendance WHERE staff_id=? AND attendance_date=?",(staff["id"],day)).fetchone()
@@ -819,6 +838,32 @@ def employee_logout():
     session.pop("staff_id",None)
     return redirect(url_for("employee_attendance"))
 
+@app.route("/week-off/mark",methods=["POST"])
+@admin_required
+def mark_week_off():
+    staff_id=request.form.get("staff_id","")
+    week_off_date=valid_day(request.form.get("week_off_date"))
+    reason=request.form.get("reason","").strip()
+    with connect() as con:
+        exists=con.execute("SELECT id FROM staff WHERE id=? AND active=1",(staff_id,)).fetchone()
+        if not exists:
+            abort(404)
+        con.execute("DELETE FROM leaves WHERE staff_id=? AND leave_date=?",(staff_id,week_off_date))
+        con.execute("INSERT INTO week_offs(staff_id,week_off_date,reason) VALUES(?,?,?) ON CONFLICT(staff_id,week_off_date) DO UPDATE SET reason=excluded.reason",(staff_id,week_off_date,reason))
+    flash("Week Off marked for the selected date.")
+    return redirect(url_for("dashboard",date=week_off_date))
+
+@app.route("/week-off/remove",methods=["POST"])
+@admin_required
+def remove_week_off():
+    staff_id=request.form.get("staff_id","")
+    week_off_date=valid_day(request.form.get("week_off_date"))
+    with connect() as con:
+        con.execute("DELETE FROM week_offs WHERE staff_id=? AND week_off_date=?",(staff_id,week_off_date))
+    flash("Week Off removed. Attendance status has been recalculated.")
+    return redirect(url_for("dashboard",date=week_off_date))
+
+
 @app.route("/leave/mark",methods=["POST"])
 @admin_required
 def mark_leave():
@@ -873,15 +918,16 @@ def scan(token):
 def export_csv():
     day=valid_day(request.args.get("date") or now().date().isoformat())
     with connect() as con:
-        rows=con.execute("""SELECT s.staff_code,s.name,s.department,a.check_in,a.check_out,l.id AS leave_id
+        rows=con.execute("""SELECT s.staff_code,s.name,s.department,a.check_in,a.check_out,l.id AS leave_id,w.id AS week_off_id
           FROM staff s
           LEFT JOIN attendance a ON a.staff_id=s.id AND a.attendance_date=?
           LEFT JOIN leaves l ON l.staff_id=s.id AND l.leave_date=?
-          WHERE s.active=1 ORDER BY s.name""",(day,day)).fetchall()
+          LEFT JOIN week_offs w ON w.staff_id=s.id AND w.week_off_date=?
+          WHERE s.active=1 ORDER BY s.name""",(day,day,day)).fetchall()
     out=io.StringIO(); writer=csv.writer(out)
     writer.writerow(["Staff ID","Name","Department","Date","Check-in","Check-out","Status"])
     for r in rows:
-        status="Leave" if r["leave_id"] else ("Present" if r["check_in"] else "Absent")
+        status="Week Off" if r["week_off_id"] else ("Leave" if r["leave_id"] else ("Present" if r["check_in"] else "Absent"))
         writer.writerow([r["staff_code"],r["name"],r["department"],day,r["check_in"] or "",r["check_out"] or "",status])
     response=make_response("\ufeff"+out.getvalue())
     response.headers["Content-Type"]="text/csv; charset=utf-8"
@@ -921,8 +967,12 @@ def export_staff_csv():
         leaves=con.execute("""SELECT leave_date FROM leaves
           WHERE staff_id=? AND leave_date>=? AND leave_date<=?""",
           (staff_id_int,from_day.isoformat(),to_day.isoformat())).fetchall()
+        week_off_rows=con.execute("""SELECT week_off_date FROM week_offs
+          WHERE staff_id=? AND week_off_date>=? AND week_off_date<=?""",
+          (staff_id_int,from_day.isoformat(),to_day.isoformat())).fetchall()
     by_date={r["attendance_date"]:r for r in records}
     leave_dates={r["leave_date"] for r in leaves}
+    week_off_dates={r["week_off_date"] for r in week_off_rows}
     out=io.StringIO()
     writer=csv.writer(out)
     # One employee per row; each selected date is a separate chronological column.
@@ -936,7 +986,7 @@ def export_staff_csv():
     for day_date in date_columns:
         day=day_date.isoformat()
         record=by_date.get(day)
-        attendance_values.append("Leave" if day in leave_dates else ("Present" if record and record["check_in"] else "Absent"))
+        attendance_values.append("Week Off" if day in week_off_dates else ("Leave" if day in leave_dates else ("Present" if record and record["check_in"] else "Absent")))
     writer.writerow([staff["name"],staff["staff_code"]]+attendance_values)
     response=make_response("\\ufeff"+out.getvalue())
     response.headers["Content-Type"]="text/csv; charset=utf-8"
