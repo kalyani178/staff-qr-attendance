@@ -845,7 +845,7 @@ def employee_portal():
         return page("Select Duty Type","""
         <div class="card" style="max-width:520px">
           <h3>{{staff.name}} — {{staff.staff_code}}</h3>
-          <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
+          <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Request Ram's approval. Leave dashboard par approval ke baad hi mark hogi.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
           <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
           <p class="muted">Check-In se pehle apni duty select karein. Check-Out selected duty time complete hone ke baad hi enable hoga.</p>
           <form method="get" action="{{url_for('employee_location')}}">
@@ -900,7 +900,7 @@ def employee_portal():
         if(remaining>0)setTimeout(updateDutyCountdown,1000);
         </script>
       {% endif %}
-      <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Leave request Ram ko approval ke liye jayegi. Approval ke baad dashboard par Leave mark hoga.</p><form method="post" action="{{url_for('staff_leave_request')}}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
+      <div class="card" style="text-align:left"><h3>Apply for Leave</h3><p class="muted">Leave request Ram ko approval ke liye jayegi. Approval ke baad dashboard par Leave mark hoga.</p><form method="post" action="{{url_for('staff_leave_request')}}" onsubmit="const b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Submitting Request...';}"><label>Leave Date</label><input type="date" name="leave_date" min="{{today}}" required><label>Reason</label><textarea name="reason" required placeholder="Enter leave reason"></textarea><button type="submit">Submit Leave Request</button></form></div>
       <div class="card" style="text-align:left"><h3>Add Week Off</h3><p class="muted">Week Off directly add hoga aur dashboard par show hoga.</p><form method="post" action="{{url_for('staff_add_week_off')}}"><label>Week Off Date</label><input type="date" name="week_off_date" min="{{today}}" required><label>Reason (optional)</label><input name="reason" placeholder="Reason"><button type="submit">Add Week Off</button></form></div>
       <p><a class="btn-muted" href="{{url_for('employee_logout')}}">Logout</a></p>
     </div>
@@ -927,18 +927,27 @@ def staff_leave_request():
     if not reason:
         flash('Please enter the leave reason.')
         return redirect(url_for('employee_portal'))
-    with connect() as con:
-        staff=con.execute('SELECT * FROM staff WHERE id=? AND active=1',(staff_id,)).fetchone()
-        existing=con.execute("SELECT id FROM leave_requests WHERE staff_id=? AND leave_date=? AND status='Pending'",(staff_id,leave_date)).fetchone()
-        already=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,leave_date)).fetchone()
-        weekoff=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(staff_id,leave_date)).fetchone()
-        if existing or already or weekoff:
-            flash('A leave request or attendance status already exists for this date.')
-            return redirect(url_for('employee_portal'))
-        con.execute("INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)",(staff_id,leave_date,reason,now().isoformat()))
+    try:
+        with connect() as con:
+            staff=con.execute('SELECT * FROM staff WHERE id=? AND active=1',(staff_id,)).fetchone()
+            if not staff:
+                session.clear()
+                flash('Staff login expired. Please log in again.')
+                return redirect(url_for('employee_attendance'))
+            existing=con.execute("SELECT id FROM leave_requests WHERE staff_id=? AND leave_date=? AND status='Pending'",(staff_id,leave_date)).fetchone()
+            already=con.execute('SELECT id FROM leaves WHERE staff_id=? AND leave_date=?',(staff_id,leave_date)).fetchone()
+            weekoff=con.execute('SELECT id FROM week_offs WHERE staff_id=? AND week_off_date=?',(staff_id,leave_date)).fetchone()
+            if existing or already or weekoff:
+                flash('A leave request or attendance status already exists for this date.')
+                return redirect(url_for('employee_portal'))
+            con.execute("INSERT INTO leave_requests(staff_id,leave_date,reason,status,requested_at) VALUES(?,?,?,'Pending',?)",(staff_id,leave_date,reason,now().isoformat()))
+    except Exception:
+        app.logger.exception('Leave request could not be saved')
+        flash('Leave request could not be saved. Please try again or contact admin.')
+        return redirect(url_for('employee_portal'))
     try:
         sent=send_leave_request_email(staff,leave_date,reason)
-        flash('Leave request submitted. Email sent to Kalyani for approval.' if sent else 'Leave request saved, but email is not configured. Admin must set SMTP settings in Render.')
+        flash('Leave request submitted successfully and is pending approval. Email sent to kalyani@mapservices.in.' if sent else 'Leave request submitted successfully and is pending approval, but email could not be sent. Please check SMTP settings.')
     except Exception:
         app.logger.exception('Leave request email failed')
         flash('Leave request saved, but email could not be sent. Please inform admin to check SMTP settings.')
