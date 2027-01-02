@@ -374,6 +374,17 @@ def dashboard():
       <div><label>Initial password</label><div style="display:flex;gap:6px;align-items:center"><input id="initial-staff-password" type="password" name="staff_password" minlength="8" required autocomplete="new-password" style="flex:1;min-width:0"><button type="button" class="btn-muted" title="Show or hide password" aria-label="Show or hide initial password" onclick="var f=document.getElementById('initial-staff-password');var show=f.type==='password';f.type=show?'text':'password';this.textContent=show?'🙈':'👁';">👁</button></div></div>
       <div style="align-self:end"><button>Register Staff</button></div>
     </form><p class="muted">Give each employee their own password privately. Do not use a shared password.</p></div>
+    <div class="card"><h3>Manage Staff Details</h3>
+      <p class="muted">Update staff name, MAP ID, department and mobile number. Delete staff safely to preserve previous attendance records.</p>
+      <div class="table-wrap"><table><tr><th>MAP ID</th><th>Name</th><th>Department</th><th>Mobile</th><th>Actions</th></tr>
+      {% for s in staff %}<tr><td>{{s.staff_code}}</td><td>{{s.name}}</td><td>{{s.department}}</td><td>{{s.phone or '—'}}</td><td class="inline">
+        <a class="btn btn-muted" href="{{url_for('edit_staff',staff_id=s.id)}}">Edit</a>
+        <form method="post" action="{{url_for('delete_staff',staff_id=s.id)}}" onsubmit="return confirm('Deactivate {{s.name}} ({{s.staff_code}})? They will no longer be able to log in. Previous attendance records will be retained.');">
+          <button type="submit" class="btn-danger">Delete</button>
+        </form>
+      </td></tr>{% endfor %}
+      </table></div>
+    </div>
     <div class="card"><h3>Staff login setup</h3><p class="muted">Set or reset a password for existing employees. Passwords are stored as secure hashes, not readable text.</p><div class="table-wrap"><table><tr><th>Staff ID</th><th>Name</th><th>Set / Reset Password</th></tr>
       {% for s in staff %}<tr><td>{{s.staff_code}}</td><td>{{s.name}}</td><td><form method="post" action="{{url_for('set_staff_password',staff_id=s.id)}}" class="inline"><input type="password" name="staff_password" minlength="8" placeholder="New password" required autocomplete="new-password"><button>Save Password</button></form></td></tr>{% endfor %}
     </table></div></div>
@@ -413,6 +424,53 @@ def add_staff():
         flash("Staff registered with individual login credentials. All staff use the Common QR.")
     except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
         flash("That Staff ID already exists. Please use a unique ID.")
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/staff/<int:staff_id>/edit",methods=["GET","POST"])
+@admin_required
+def edit_staff(staff_id):
+    with connect() as con:
+        staff=con.execute("SELECT * FROM staff WHERE id=? AND active=1",(staff_id,)).fetchone()
+    if not staff:
+        abort(404)
+    if request.method=="POST":
+        code=request.form.get("staff_code","").strip().upper()
+        name=request.form.get("name","").strip()
+        dept=request.form.get("department","").strip()
+        phone=request.form.get("phone","").strip()
+        if not re.fullmatch(r"MAP[0-9]+",code) or not name or not dept:
+            flash("Enter a valid MAP ID (for example MAP3092), name and department.")
+            return redirect(url_for("edit_staff",staff_id=staff_id))
+        try:
+            with connect() as con:
+                con.execute("UPDATE staff SET staff_code=?,name=?,department=?,phone=? WHERE id=? AND active=1",
+                            (code,name,dept,phone,staff_id))
+            flash("Staff details updated successfully.")
+            return redirect(url_for("dashboard"))
+        except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
+            flash("This MAP ID is already assigned to another staff member.")
+            return redirect(url_for("edit_staff",staff_id=staff_id))
+    body="""<div class="card" style="max-width:650px">
+      <form method="post">
+        <label for="staff-code">MAP ID</label><input id="staff-code" name="staff_code" value="{{staff.staff_code}}" pattern="MAP[0-9]+" title="Enter MAP ID such as MAP3092" required>
+        <label for="staff-name">Full Name</label><input id="staff-name" name="name" value="{{staff.name}}" required>
+        <label for="staff-department">Department</label><input id="staff-department" name="department" value="{{staff.department}}" required>
+        <label for="staff-phone">Mobile Number</label><input id="staff-phone" name="phone" value="{{staff.phone or ''}}">
+        <div class="inline"><button type="submit">Save Changes</button><a class="btn btn-muted" href="{{url_for('dashboard')}}">Cancel</a></div>
+      </form>
+    </div>"""
+    return page("Edit Staff Details",body,staff=staff)
+
+
+@app.route("/staff/<int:staff_id>/delete",methods=["POST"])
+@admin_required
+def delete_staff(staff_id):
+    with connect() as con:
+        cur=con.execute("UPDATE staff SET active=0 WHERE id=? AND active=1",(staff_id,))
+        if cur.rowcount==0:
+            abort(404)
+    flash("Staff deactivated. Previous attendance and leave records have been preserved.")
     return redirect(url_for("dashboard"))
 
 
